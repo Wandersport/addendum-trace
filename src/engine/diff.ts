@@ -1,0 +1,535 @@
+import { parseDecimalToCents, parseDecimalToMilli } from './money.ts';
+import type { ChangeType, DiffToken, SeverityLevel } from './types.ts';
+
+export function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+function tokenizeForDiff(text: string): string[] {
+  return text.match(/\S+|\s+/g) ?? [];
+}
+
+export function diffTokens(oldText: string, newText: string): DiffToken[] {
+  const a = tokenizeForDiff(normalizeNewlines(oldText));
+  const b = tokenizeForDiff(normalizeNewlines(newText));
+
+  if (a.length === 0 && b.length === 0) {
+    return [];
+  }
+  if (a.length * b.length > 40000) {
+    return [
+      { kind: 'delete', value: oldText },
+      { kind: 'insert', value: newText },
+    ];
+  }
+
+  const m = a.length;
+  const n = b.length;
+  const dp: Uint16Array[] = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1));
+
+  for (let i = m - 1; i >= 0; i -= 1) {
+    const row = dp[i]!;
+    const nextRow = dp[i + 1]!;
+    for (let j = n - 1; j >= 0; j -= 1) {
+      if (a[i] === b[j]) {
+        row[j] = (nextRow[j + 1] ?? 0) + 1;
+      } else {
+        row[j] = Math.max(nextRow[j] ?? 0, row[j + 1] ?? 0);
+      }
+    }
+  }
+
+  const raw: DiffToken[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < m && j < n) {
+    if (a[i] === b[j]) {
+      raw.push({ kind: 'equal', value: a[i] ?? '' });
+      i += 1;
+      j += 1;
+    } else if ((dp[i + 1]?.[j] ?? 0) >= (dp[i]?.[j + 1] ?? 0)) {
+      raw.push({ kind: 'delete', value: a[i] ?? '' });
+      i += 1;
+    } else {
+      raw.push({ kind: 'insert', value: b[j] ?? '' });
+      j += 1;
+    }
+  }
+  while (i < m) {
+    raw.push({ kind: 'delete', value: a[i] ?? '' });
+    i += 1;
+  }
+  while (j < n) {
+    raw.push({ kind: 'insert', value: b[j] ?? '' });
+    j += 1;
+  }
+
+  const merged: DiffToken[] = [];
+  for (const token of raw) {
+    const prev = merged[merged.length - 1];
+    if (prev && prev.kind === token.kind) {
+      prev.value += token.value;
+    } else {
+      merged.push({ ...token });
+    }
+  }
+  return merged;
+}
+
+export interface UnitExtraction {
+  label: string;
+  packSize: number;
+  baseUnit: string;
+}
+
+export function extractUnitSpec(text: string): UnitExtraction | null {
+  const packMatch =
+    /\bper\s+(\d+)(?:[\s-]*(?:met(?:er|re)s?|m|feet|foot|ft|cm|mm|units?|nodes?|cassettes?|items?|pieces?|panels?|modules?))?(?:[\s-]+(?:roll|spool|box|pallet|kit|bundle|pack|crate|rack\s+kit))\b|\bper\s+(?:pallet|crate|box|rack\s+kit|bundle|pack)\s+of\s+(\d+)\s+([\p{L}]+)/iu.exec(
+      text,
+    );
+  if (packMatch) {
+    const count = Number(packMatch[1] ?? packMatch[2] ?? '1');
+    if (Number.isFinite(count) && count > 1) {
+      return {
+        label: packMatch[0].trim(),
+        packSize: count,
+        baseUnit: (packMatch[3] ?? 'unit').toLowerCase(),
+      };
+    }
+  }
+
+  const singleMatch = /\bper\s+(meter|metre|m|foot|ft|sensor node|node|filter cassette|cassette|unit|each|roll|spool|pallet)\b/i.exec(
+    text,
+  );
+  if (singleMatch) {
+    return {
+      label: singleMatch[0].trim(),
+      packSize: 1,
+      baseUnit: (singleMatch[1] ?? 'unit').toLowerCase(),
+    };
+  }
+  return null;
+}
+
+export function extractStandards(text: string): string[] {
+  const pattern =
+    /\b(?:EN|IEC|ISO|UL|AWWA|NIST|NFPA)\s+(?:SP\s+)?[A-Z0-9][A-Z0-9.:/-]*(?:\s+Rev\.?\s*[0-9A-Z.-]+)*/g;
+  const found = new Set<string>();
+  let match: RegExpExecArray | null = pattern.exec(text);
+  while (match) {
+    const code = match[0].trim().replace(/[.,;)]$/, '');
+    if (code.length >= 5) {
+      found.add(code);
+    }
+    match = pattern.exec(text);
+  }
+  return [...found];
+}
+
+export function detectAmbiguityReasons(text: string, changeType: ChangeType): string[] {
+  const reasons: string[] = [];
+  const patterns: Array<[RegExp, string]> = [
+    [/\bas directed\b/i, 'Open-ended "as directed" instruction lacks fixed scope.'],
+    [/\bsubject to (?:field|site|engineer|owner)\b/i, 'Cost or quantity is subject to later field determination.'],
+    [/\bto be confirmed|\bTBD\b/i, 'Scope contains unconfirmed TBD terms.'],
+    [/\bor (?:approved )?equivalent\b/i, 'Alternate product equivalence may change procurement pricing.'],
+    [/\b(?:crane|liftgate|escort|rigging|night delivery|special handling)\b/i, 'Specialized logistics surcharge requires supplier quote confirmation.'],
+    [/\bat contractor(?:'s)? expense\b/i, 'Cost shifted to contractor without specified allowance.'],
+    [/\breasonable\b/i, 'Non-numeric "reasonable" qualifier is ambiguous for automated pricing.'],
+    [/\bwhere applicable\b/i, 'Conditional "where applicable" scope requires line-level verification.'],
+  ];
+
+  for (const [regex, reason] of patterns) {
+    if (regex.test(text)) {
+      reasons.push(reason);
+    }
+  }
+
+  if (changeType === 'freight_terms' && reasons.length === 0) {
+    reasons.push('Incoterms or delivery basis shift requires carrier freight quote validation.');
+  }
+
+  return [...new Set(reasons)];
+}
+
+const EXCLUDED_QTY_UNITS = new Set([
+  'months',
+  'days',
+  'weeks',
+  'hours',
+  'hrs',
+  '%',
+  'mm',
+  'cm',
+  'km',
+  'kg',
+  'kv',
+  'kva',
+  'kw',
+  'mw',
+  'hz',
+  'bar',
+  'psi',
+  'db',
+  'm2',
+  'mm2',
+]);
+
+export function extractQuantityValue(text: string): { raw: string; qtyMilli: number; unitHint: string } | null {
+  const qtyRegex =
+    /\b(?:quantity|qty|supply|furnish|provide|spare stock|reserve|include)\s*(?:is|of|:|=|increased to|reduced to|adjusted to|revised to|set to)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?:[ \t]*(%|(?:units|cabinets|meters|metres|rolls|feet|ft|nodes|cassettes|panels|spools|pallets|hours|hrs|weeks|days|months|mm|cm|km|kg|kv|kva|kw|mw|hz|bar|psi|db|m2|mm2)\b))?(?=$|[\s,;.)])/gi;
+  let qtyMatch: RegExpExecArray | null = qtyRegex.exec(text);
+  while (qtyMatch) {
+    const raw = (qtyMatch[1] ?? '').replace(/,/g, '');
+    const unitHint = (qtyMatch[2] ?? '').toLowerCase();
+    if (!EXCLUDED_QTY_UNITS.has(unitHint)) {
+      try {
+        return {
+          raw,
+          qtyMilli: parseDecimalToMilli(raw),
+          unitHint,
+        };
+      } catch {
+        // Continue scanning for a valid numeric quantity if this match fails parsing.
+      }
+    }
+    qtyMatch = qtyRegex.exec(text);
+  }
+  return null;
+}
+
+const FEE_PREFIX_NEGATION_RE =
+  /\b(?:no|not|without|waive[ds]?|remov(?:e[ds]?|ing)|eliminat(?:e[ds]?|ing)|exclud(?:e[ds]?|ing)|cancel(?:l?ed|ing)?|delete[ds]?|optional)\b/i;
+const FEE_SUFFIX_NEGATION_RE =
+  /\b(?:waived|removed|eliminated|excluded|cancel(?:l?ed)?|deleted|not\s+required|not\s+applicable|not\s+included|no\s+longer\s+required|optional)\b/i;
+
+function isFeeMatchNegated(text: string, start: number, end: number): boolean {
+  const clauseStart =
+    Math.max(
+      text.lastIndexOf('.', start - 1),
+      text.lastIndexOf(';', start - 1),
+      text.lastIndexOf('\n', start - 1),
+    ) + 1;
+  const delimiters = [
+    text.indexOf('.', end),
+    text.indexOf(';', end),
+    text.indexOf('\n', end),
+  ].filter((i) => i !== -1);
+  const clauseEnd = delimiters.length > 0 ? Math.min(...delimiters) : text.length;
+
+  const prefix = text
+    .slice(Math.max(clauseStart, start - 44), start)
+    .replace(/\b(?:no\s+longer|not)\s+waived\b/gi, '');
+  const suffix = text
+    .slice(end, Math.min(clauseEnd, end + 32))
+    .replace(/\b(?:no\s+longer|not)\s+waived\b/gi, '');
+  return FEE_PREFIX_NEGATION_RE.test(prefix) || FEE_SUFFIX_NEGATION_RE.test(suffix);
+}
+
+export function extractExplicitFeeCents(text: string): number | null {
+  const patterns = [
+    /(?:€|\$|EUR\s*|USD\s*)(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:fixed|flat|fee|audit|compliance|surcharge|certification)/gi,
+    /(?:(?:fixed|flat|audit|certification|compliance)\s+)+(?:fee|allowance|cost)\s+of\s+(?:€|\$|EUR\s*|USD\s*)(\d+(?:,\d{3})*(?:\.\d{1,2})?)/gi,
+  ];
+  for (const pattern of patterns) {
+    let match: RegExpExecArray | null = pattern.exec(text);
+    while (match) {
+      if (!isFeeMatchNegated(text, match.index, match.index + match[0].length)) {
+        try {
+          return parseDecimalToCents(match[1] ?? '0');
+        } catch {
+          return null;
+        }
+      }
+      match = pattern.exec(text);
+    }
+  }
+  return null;
+}
+
+export function extractPercentValue(text: string): number | null {
+  const match = /(\d+(?:\.\d+)?)\s*%/.exec(text);
+  if (!match) {
+    return null;
+  }
+  const val = Number(match[1]);
+  return Number.isFinite(val) ? val : null;
+}
+
+export function extractDurationLabel(text: string): string | null {
+  const match = /\b(\d+)\s*(calendar days|working days|business days|days|weeks|months|hours|hrs)\b/i.exec(text);
+  return match ? `${match[1]} ${match[2]}` : null;
+}
+
+export interface ClassificationResult {
+  changeType: ChangeType;
+  severity: SeverityLevel;
+  confidence: number;
+  multiplierFactor: number | null;
+  proposedQtyMilli: number | null;
+  proposedFlatFeeCents: number | null;
+  proposedUnitLabel: string | null;
+  oldValueLabel: string;
+  newValueLabel: string;
+  summary: string;
+  reviewReasons: string[];
+}
+
+export function classifyClauseChange(
+  oldText: string,
+  newText: string,
+  isFootnote: boolean,
+): ClassificationResult {
+  const normOld = normalizeNewlines(oldText).trim();
+  const normNew = normalizeNewlines(newText).trim();
+  if (normOld.length > 0 && normOld === normNew) {
+    return {
+      changeType: 'text_amendment',
+      severity: 'low',
+      confidence: 1,
+      multiplierFactor: null,
+      proposedQtyMilli: null,
+      proposedFlatFeeCents: null,
+      proposedUnitLabel: null,
+      oldValueLabel: 'Baseline wording',
+      newValueLabel: 'Unchanged wording',
+      summary: 'No textual change after line-ending normalization.',
+      reviewReasons: [],
+    };
+  }
+
+  const oldUnit = extractUnitSpec(normOld);
+  const newUnit = extractUnitSpec(normNew);
+  const oldQty = extractQuantityValue(normOld);
+  const newQty = extractQuantityValue(normNew);
+  const qtyChanged = Boolean(oldQty && newQty && oldQty.qtyMilli !== newQty.qtyMilli);
+  const proposedQtyMilli = qtyChanged ? newQty!.qtyMilli : null;
+
+  const oldFeeCents = extractExplicitFeeCents(normOld);
+  const newFeeCents = extractExplicitFeeCents(normNew);
+  let proposedFlatFeeCents: number | null = null;
+  const feeReviewNotes: string[] = [];
+  if (newFeeCents !== null && newFeeCents > 0) {
+    if (oldFeeCents === null) {
+      proposedFlatFeeCents = newFeeCents;
+    } else if (newFeeCents > oldFeeCents) {
+      proposedFlatFeeCents = newFeeCents - oldFeeCents;
+    } else if (newFeeCents < oldFeeCents) {
+      feeReviewNotes.push(
+        `Explicit fee decreased from ${(oldFeeCents / 100).toFixed(2)} to ${(newFeeCents / 100).toFixed(2)}; verify credit or BoQ reduction manually.`,
+      );
+    }
+  } else if (oldFeeCents !== null && oldFeeCents > 0) {
+    feeReviewNotes.push(
+      `Baseline explicit fee of ${(oldFeeCents / 100).toFixed(2)} was removed or waived; verify credit or BoQ reduction manually.`,
+    );
+  }
+
+  const appendCombinedSummary = (base: string, includeQtyNote: boolean, includeFeeNote: boolean): string => {
+    const extras: string[] = [];
+    if (includeQtyNote && qtyChanged && oldQty && newQty) {
+      extras.push(`Quantity also updated from ${oldQty.raw} to ${newQty.raw}.`);
+    }
+    if (includeFeeNote && proposedFlatFeeCents !== null && proposedFlatFeeCents > 0) {
+      extras.push(`Incremental explicit fee of ${(proposedFlatFeeCents / 100).toFixed(2)} detected.`);
+    }
+    return extras.length > 0 ? `${base} ${extras.join(' ')}` : base;
+  };
+
+  const reviewReasons: string[] = [];
+
+  if (oldUnit && newUnit && oldUnit.packSize !== newUnit.packSize) {
+    const factor = Number((newUnit.packSize / oldUnit.packSize).toFixed(3));
+    const unitAmbiguity = [...detectAmbiguityReasons(normNew, 'unit_flip'), ...feeReviewNotes];
+    if (factor >= 10) {
+      unitAmbiguity.push(`Large unit-basis swing (${factor}x). Confirm whether agency quantity represents old or new pack unit.`);
+    }
+    return {
+      changeType: 'unit_flip',
+      severity: 'critical',
+      confidence: 0.98,
+      multiplierFactor: factor,
+      proposedQtyMilli,
+      proposedFlatFeeCents,
+      proposedUnitLabel: newUnit.label,
+      oldValueLabel: oldUnit.label,
+      newValueLabel: newUnit.label,
+      summary: appendCombinedSummary(
+        `Pricing unit basis shifted from "${oldUnit.label}" to "${newUnit.label}" (${factor}x multiplier).`,
+        true,
+        true,
+      ),
+      reviewReasons: unitAmbiguity,
+    };
+  }
+
+  const oldOptional = /\b(?:optional|waived|not required|may optionally|at bidder(?:'s)? discretion|recommended only)\b/i.test(normOld);
+  const newMandatory = /\b(?:mandatory|required|shall be submitted|must provide|no longer waived|strictly required)\b/i.test(normNew);
+  if (oldOptional && newMandatory) {
+    const oldDur = extractDurationLabel(normOld);
+    const newDur = extractDurationLabel(normNew);
+    const amb = [...detectAmbiguityReasons(normNew, 'negated_mandate'), ...feeReviewNotes];
+    if (newFeeCents === null && oldFeeCents === null) {
+      amb.push('Mandate changed from optional to mandatory without an explicit fixed compliance fee.');
+    }
+    return {
+      changeType: 'negated_mandate',
+      severity: 'critical',
+      confidence: 0.96,
+      multiplierFactor: null,
+      proposedQtyMilli,
+      proposedFlatFeeCents,
+      proposedUnitLabel: null,
+      oldValueLabel: oldDur ? `Optional (${oldDur})` : 'Optional / waived',
+      newValueLabel: newDur ? `Mandatory (${newDur})` : 'Mandatory',
+      summary: appendCombinedSummary(
+        newDur
+          ? `Compliance obligation reversed from optional to mandatory within ${newDur}.`
+          : 'Compliance obligation reversed from optional/waived to mandatory.',
+        true,
+        false,
+      ),
+      reviewReasons: amb,
+    };
+  }
+
+  const freightRegex = /\b(?:DAP|DDP|FOB\s+Origin|FOB\s+Destination|CIF|EXW|Inside Delivery|dockside|bonded yard|crane offload|liftgate|freight|escort|climate-controlled)\b/i;
+  if ((isFootnote && freightRegex.test(normNew)) || (freightRegex.test(normOld) && freightRegex.test(normNew))) {
+    const freightTermPattern =
+      /\b(?:(?:DAP|DDP|CIF|EXW)\s+[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} '&/-]*|FOB\s+(?:Origin|Destination(?:,\s*Inside Delivery)?))/iu;
+    const oldTermMatch = freightTermPattern.exec(normOld);
+    const newTermMatch = freightTermPattern.exec(normNew);
+    const amb = [...detectAmbiguityReasons(normNew, 'freight_terms'), ...feeReviewNotes];
+    return {
+      changeType: 'freight_terms',
+      severity: 'high',
+      confidence: 0.87,
+      multiplierFactor: null,
+      proposedQtyMilli,
+      proposedFlatFeeCents,
+      proposedUnitLabel: null,
+      oldValueLabel: oldTermMatch ? oldTermMatch[0].trim() : 'Baseline delivery terms',
+      newValueLabel: newTermMatch ? newTermMatch[0].trim() : 'Amended freight/delivery terms',
+      summary: appendCombinedSummary(
+        'Freight or Incoterms obligation revised; carrier surcharge risk routed to shipping line.',
+        true,
+        false,
+      ),
+      reviewReasons: amb,
+    };
+  }
+
+  if (qtyChanged && oldQty && newQty) {
+    const amb = [...detectAmbiguityReasons(normNew, 'quantity_change'), ...feeReviewNotes];
+    return {
+      changeType: 'quantity_change',
+      severity: 'high',
+      confidence: 0.95,
+      multiplierFactor: null,
+      proposedQtyMilli,
+      proposedFlatFeeCents,
+      proposedUnitLabel: null,
+      oldValueLabel: oldQty.unitHint ? `${oldQty.raw} ${oldQty.unitHint}` : oldQty.raw,
+      newValueLabel: newQty.unitHint ? `${newQty.raw} ${newQty.unitHint}` : newQty.raw,
+      summary: appendCombinedSummary(
+        `Scope quantity updated from ${oldQty.raw} to ${newQty.raw}.`,
+        false,
+        true,
+      ),
+      reviewReasons: amb,
+    };
+  }
+
+  const oldStandards = extractStandards(normOld);
+  const newStandards = extractStandards(normNew);
+  if (newStandards.length > 0 && newStandards.join('|') !== oldStandards.join('|')) {
+    const amb = [...detectAmbiguityReasons(normNew, 'standard_reference'), ...feeReviewNotes];
+    return {
+      changeType: 'standard_reference',
+      severity: 'high',
+      confidence: 0.91,
+      multiplierFactor: null,
+      proposedQtyMilli,
+      proposedFlatFeeCents,
+      proposedUnitLabel: null,
+      oldValueLabel: oldStandards.length > 0 ? oldStandards.join(', ') : 'No edition specified',
+      newValueLabel: newStandards.join(', '),
+      summary: appendCombinedSummary(
+        `External technical standard updated to ${newStandards.join(', ')}.`,
+        false,
+        true,
+      ),
+      reviewReasons: amb,
+    };
+  }
+
+  const warrantyBondRegex = /\b(?:warranty|bond|retainage|spare stock|reserve stock)\b/i;
+  if (warrantyBondRegex.test(normOld) || warrantyBondRegex.test(normNew)) {
+    const oldPct = extractPercentValue(normOld);
+    const newPct = extractPercentValue(normNew);
+    const oldDur = extractDurationLabel(normOld);
+    const newDur = extractDurationLabel(normNew);
+    const oldLbl = oldPct !== null ? `${oldPct}%` : oldDur ?? 'Baseline terms';
+    const newLbl = newPct !== null ? `${newPct}%` : newDur ?? 'Revised terms';
+    const amb = [...detectAmbiguityReasons(normNew, 'warranty_or_bond'), ...feeReviewNotes];
+    return {
+      changeType: 'warranty_or_bond',
+      severity: 'medium',
+      confidence: 0.9,
+      multiplierFactor: null,
+      proposedQtyMilli,
+      proposedFlatFeeCents,
+      proposedUnitLabel: null,
+      oldValueLabel: oldLbl,
+      newValueLabel: newLbl,
+      summary: appendCombinedSummary(
+        `Warranty, bond, or reserve requirement adjusted from ${oldLbl} to ${newLbl}.`,
+        false,
+        true,
+      ),
+      reviewReasons: amb,
+    };
+  }
+
+  const oldDur = extractDurationLabel(normOld);
+  const newDur = extractDurationLabel(normNew);
+  if (oldDur && newDur && oldDur !== newDur) {
+    const amb = [...detectAmbiguityReasons(normNew, 'deadline_change'), ...feeReviewNotes];
+    return {
+      changeType: 'deadline_change',
+      severity: 'medium',
+      confidence: 0.92,
+      multiplierFactor: null,
+      proposedQtyMilli,
+      proposedFlatFeeCents,
+      proposedUnitLabel: null,
+      oldValueLabel: oldDur,
+      newValueLabel: newDur,
+      summary: appendCombinedSummary(
+        `Schedule or runtime obligation shifted from ${oldDur} to ${newDur}.`,
+        false,
+        true,
+      ),
+      reviewReasons: amb,
+    };
+  }
+
+  reviewReasons.push(...detectAmbiguityReasons(normNew, 'text_amendment'), ...feeReviewNotes);
+  return {
+    changeType: 'text_amendment',
+    severity: reviewReasons.length > 0 ? 'medium' : 'low',
+    confidence: 0.78,
+    multiplierFactor: null,
+    proposedQtyMilli,
+    proposedFlatFeeCents,
+    proposedUnitLabel: null,
+    oldValueLabel: 'Baseline wording',
+    newValueLabel: 'Amended wording',
+    summary: appendCombinedSummary(
+      'Clause wording modified; inspect redline for indirect operational impact.',
+      false,
+      true,
+    ),
+    reviewReasons,
+  };
+}
