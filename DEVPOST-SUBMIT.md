@@ -5,26 +5,22 @@
 * **Hackathon status:** Solo registered, **not submitted**.
 * **Deadline:** March 11, 2027 at noon Pacific (`21:00` Europe/Madrid, CET).
 * **Public repository:** [https://github.com/Wandersport/addendum-trace](https://github.com/Wandersport/addendum-trace)
-* **Live static demo:** [https://wandersport.github.io/ws100-tools/addendum-trace/](https://wandersport.github.io/ws100-tools/addendum-trace/)
-* **Live API status:** **No live inference claimed.** Neither Nebius Token Factory nor Tavily Search has been called against live keys yet. Current test coverage exercises deterministic local logic and mocked `fetchImpl` adapters only.
+* **Live static demo (offline deterministic build):** [https://wandersport.github.io/ws100-tools/addendum-trace/](https://wandersport.github.io/ws100-tools/addendum-trace/)
+* **Silent walkthrough video (V2, not final narrated submission video):** [demo-addendum-trace.mp4](demo-addendum-trace.mp4) (`1:55`, `1920x1080` H.264, `24.2 MB`, burned-in captions, no audio track)
+* **Builder Program status:** Application submitted Dec 26, 2026 (acknowledgment received only; review pending, **not funded**).
+* **Live API status:** **Zero provider traffic and zero credit use.** Neither Nebius Token Factory nor Tavily Search has been executed against live credentials. Current verification exercises offline deterministic logic, shared-builder request previews, and mocked `fetchImpl` adapters inside `server/server.test.ts`.
 
-## Next Step: Apply for Nebius AI Builders Credits
+## Builder Program Status & Credit Terms to Verify
 
-1. Open [https://dev.nebius.com/builders#form](https://dev.nebius.com/builders#form).
-2. Join the program by submitting university/role, country, and project description.
-3. Verify the double opt-in email confirmation.
-4. Allow two business days for processing.
-5. **No card and no PAYG:** do not add a payment card or switch to pay-as-you-go billing.
+* **Application state:** Submitted Dec 26, 2026 via [https://dev.nebius.com/builders#form](https://dev.nebius.com/builders#form); acknowledgment received only; review pending, not funded.
+* **No card and no PAYG:** Do not add a payment card or switch to pay-as-you-go billing while waiting on program confirmation.
+* **Terms discrepancy to confirm once approved:**
+  * Program page copy advertises **$25 each** for Token Factory, Tavily, and Cloud.
+  * Terms C.1 expressly cover **Token Factory and Tavily only** (do not assume Cloud credits are covered under C.1 without written confirmation).
+  * Terms C.2 state credits expire **90 days from issuance**.
+* **Before enabling any live inference:** Confirm issued balances, expiry dates, current token prices, and live available model IDs via authenticated `GET /v1/models` on Nebius Token Factory. Do **not** rely on the placeholder defaults (`meta-llama/Llama-3.3-70B-Instruct`, `deepseek-ai/DeepSeek-R1`) until verified live.
 
-## Important Credit Terms Discrepancy to Verify
-
-* **Program page copy:** advertises **$25 each** for Token Factory (TF), Tavily, and Cloud.
-* **Terms C.1:** expressly cover **Token Factory and Tavily only** (do not assume Cloud credits are covered under C.1 without confirmation).
-* **Terms C.2:** credits expire **90 days from issuance**.
-* **Before any real inference:** verify actual balances, expiration dates, current token prices, and actual available model IDs via authenticated `GET /v1/models` on Nebius Token Factory. Do **not** rely on the default placeholder IDs (`meta-llama/Llama-3.3-70B-Instruct`, `deepseek-ai/DeepSeek-R1`) without confirming them live first.
-* **No real API use now.**
-
-## Authoritative Citations
+## Authoritative References
 
 * Builders signup form: [https://dev.nebius.com/builders#form](https://dev.nebius.com/builders#form)
 * Builders Terms and Conditions: [https://nebius.com/builders-terms-and-conditions](https://nebius.com/builders-terms-and-conditions)
@@ -32,46 +28,48 @@
 * Tavily Search API Reference: [https://docs.tavily.com/documentation/api-reference/endpoint/search](https://docs.tavily.com/documentation/api-reference/endpoint/search)
 * Nebius AI Builder Hackathon Rules: [https://nebiusaibuilderhackathon.devpost.com/rules](https://nebiusaibuilderhackathon.devpost.com/rules)
 
-## Actionable Requirements Before Submitting on Devpost
+## Remaining Requirements Before Devpost Submission
 
-* [ ] **Validate real direct Nebius Token Factory integration** once credits are issued and verified:
-  * Query authenticated `GET /v1/models` and inspect actual balances, pricing, and expiry.
-  * Set `NEBIUS_API_KEY`, `NEBIUS_MODEL_FAST`, and `NEBIUS_MODEL_REASONING` locally in a shell (never commit or embed keys in browser bundles).
-  * Start `npm run server` and invoke `POST /tenders/trace` with `useNebius: true` on the synthetic demo cases; confirm exact Unicode span acceptance vs quarantine behavior, latency, retries, and zero model-supplied pricing.
-  * Optionally verify Tavily Search (`TAVILY_API_KEY`, `lookupStandards: true`) and confirm snippets remain labeled `retrieved_unverified` with SHA-256 hashes.
-  * Record real measured results and model IDs in `README.md` and the Devpost write-up only after actual execution.
-* [ ] **Submit product feedback** covering real hands-on experience with Nebius Token Factory (and Tavily, if tested) as required during submission.
-* [ ] **Verify public repository and working demo** are live and accessible without authentication:
-  * [https://github.com/Wandersport/addendum-trace](https://github.com/Wandersport/addendum-trace)
-  * [https://wandersport.github.io/ws100-tools/addendum-trace/](https://wandersport.github.io/ws100-tools/addendum-trace/)
-* [ ] **Record an English demo video under 3 minutes with audio** explaining the tender addendum problem, deterministic span/cost verification, and the verified direct Nebius Token Factory integration (and clearly noting fictional sample tenders).
-* [ ] **Complete Devpost submission before deadline:** March 11, 2027 at noon Pacific (`21:00` Europe/Madrid). Check eligibility and rule details directly on [https://nebiusaibuilderhackathon.devpost.com/rules](https://nebiusaibuilderhackathon.devpost.com/rules).
+* [ ] **Confirmed Builder Program funding:** Wait for approval and issued credits (without card/PAYG). Verify balances, expiry dates, and token prices before setting nonzero server caps.
+* [ ] **Live direct integration evidence:**
+  * Query authenticated `GET /v1/models` and record verified model IDs.
+  * Configure `NEBIUS_API_KEY`, `NEBIUS_MODEL_FAST`, `NEBIUS_MODEL_REASONING`, plus explicit finite `NEBIUS_MAX_REQUESTS`, `NEBIUS_MAX_TOKENS_BUDGET`, and `NEBIUS_MAX_OUTPUT_TOKENS` in a local shell only (never commit or bundle keys).
+  * Start `npm run server` (remember the in-memory budget ledger resets on restart; keep external provider caps active) and run `POST /tenders/trace` with `useNebius: true` on the fictional cases. Capture exact Attempt Ledger metrics: span acceptance vs quarantine, retries, latency, committed vs provider-reported usage, and zero model-supplied pricing.
+  * Optionally enable `TAVILY_API_KEY` and finite `TAVILY_MAX_REQUESTS` with `lookupStandards: true`, confirming retrieved snippets stay marked `retrieved_unverified` with SHA-256 hashes.
+  * Update `README.md` and the Devpost write-up with verified live measurements only after execution.
+* [ ] **Product feedback:** Submit honest hands-on feedback covering real experience with Nebius Token Factory (and Tavily, if tested) as required during submission.
+* [ ] **Final narrated English video under 3 minutes with audio:** Record voiceover covering the tender addendum problem, offline deterministic span/cost verification (including `ES/EN Licitación` and `Custom Import`), fail-closed budget guards, and verified live Nebius Token Factory integration (clearly noting fictional tenders). Do not submit the silent `demo-addendum-trace.mp4` as the final narrated video.
+* [ ] **Verify public repo and live demo accessibility** without authentication before submitting.
+* [ ] **Submit on Devpost** before March 11, 2027 at noon Pacific (`21:00` Europe/Madrid, CET), rechecking eligibility and rules at [https://nebiusaibuilderhackathon.devpost.com/rules](https://nebiusaibuilderhackathon.devpost.com/rules).
 
-## Packaging Evidence (Current Pre-Inference Snapshot)
+## Judge Quickstart & V2 Verified Packaging Snapshot
 
+* **Quickstart:** Open [https://wandersport.github.io/ws100-tools/addendum-trace/](https://wandersport.github.io/ws100-tools/addendum-trace/), inspect **`ES/EN Licitación`** (`LIC-ALB-2027-0284-ES`: `€138,850.00` to `€465,750.00`, `+€326,900.00`, `-121.89%` unrepriced margin, `€606,761.34` baseline-margin target bid, `30/30` exact spans), test **Custom Import** paste/upload (`.txt`/`.md`/`.text` and `.csv`/`.tsv`/`.json`/`.txt`, `500 KB` per file, `1.5 MB` combined, `500` rows max), open **Trace & Budget** for shared-builder offline JSON previews, and download strict-CSP HTML or JSON briefs.
 * **Reproducible commands (Node >= 22; CI targets Node 22; verified locally on Node `v26.15.1`):**
   * `npm ci`
-  * `npm test` (53/53 passing across 9 suites)
-  * `npm run build` (client + server `tsc --noEmit` + Vite 7.3.8 build to `dist/`)
-  * `npm run preview` (open `http://127.0.0.1:4173/ws100-tools/addendum-trace/`)
-  * `npm run server` (loopback only at `http://127.0.0.1:8787`)
-* **Screenshots (`screenshots/`, 5 distinct 1600x1200 PNG captures of `dist/` via isolated headless Chrome loopback only):**
-  1. `screenshots/01-clause-diff-unit-flip.png` (EU Solar Microgrid, `C-1.1` 50x unit flip diff & SHA-256 spans)
-  2. `screenshots/02-chained-trace-history.png` (US Water SCADA, `C-1.2` chained Addendum 1 to Addendum 2 partial revert)
-  3. `screenshots/03-boq-costs-margin.png` (EU Solar Microgrid, `30.00%` target margin sensitivity & category bar chart)
-  4. `screenshots/04-risks-and-standards.png` (EU Hospital HVAC, risk register & `external_unverified` standards)
-  5. `screenshots/05-source-editor-live.png` (EU Solar Microgrid, editable metadata, baseline RFP & live SHA-256 digest)
-* **Known honest limitations to disclose on Devpost:**
-  * Synthetic fictional demo cases only (`eu-solar-microgrid`, `us-water-telemetry`, `eu-hospital-hvac`); synthetic standard fixtures point to `example.invalid`.
-  * Plain text/Markdown bracketed clause format (`[ID]`, `[FN-x]` with `(footnote ref: C-x.y)`, parenthetical directives) plus required BoQ CSV headers; unbracketed addendum paragraphs are flagged `FREE-<seq>-<n>` (`needs_review`, zero auto-priced mutation), while unbracketed baseline paragraphs are ignored. No PDF/DOCX/OCR parser.
-  * Deterministic regex rules auto-price only pack unit flips, quantity edits, and explicit non-negated flat fees (`EUR`/`USD`); unpriced amendments, `>= 10x` flips, freight terms, and reduced/waived fees default to `needs_review`.
-  * In-memory React state only; export HTML (strict CSP, zero scripts) or JSON briefs to save work.
-  * Optional server opt-in only; `GET /health` currently returns `DEFAULT_NEBIUS_BASE_URL` even if `NEBIUS_BASE_URL` is overridden.
-  * No live Nebius Token Factory or Tavily calls have been executed yet.
+  * `npm test` (`116/116` passing across `20` suites)
+  * `npm run build` (client + server `tsc --noEmit` + Vite `7.3.8` build to `dist/`)
+  * `npm run preview` (`http://127.0.0.1:4173/ws100-tools/addendum-trace/`)
+  * `npm run server` (loopback only at `http://127.0.0.1:8787`; `GET /health` returns sanitized configured endpoints and live `budget` snapshot)
+* **4 built-in fictional cases (`src/engine/cases.ts`):**
+  * `eu-solar-microgrid` (`EU / EUR`, 3 docs, 7 findings, 3 review, `€83,820.00` to `€464,050.00`, `30/30` spans)
+  * `us-water-telemetry` (`US / USD`, 4 docs, 7 findings, 5 review, `$34,860.00` to `$125,050.00`, `30/30` spans)
+  * `eu-hospital-hvac` (`EU / EUR`, 3 docs, 5 findings, 4 review, `€23,620.00` to `€123,090.00`, `22/22` spans)
+  * `es-municipal-energy-retrofit` (`ES/EN Licitación`, `EU / EUR`, 3 docs, 7 findings, 5 review, `€138,850.00` to `€465,750.00`, `30/30` spans)
+* **Media:**
+  * [demo-addendum-trace.mp4](demo-addendum-trace.mp4): V2 silent captioned walkthrough (`1:55`, `1920x1080`, `24.2 MB`).
+  * `screenshots/`: 5 earlier static captures (`1600x1200` PNG) covering the first 3 built-in cases.
+* **Key honest limitations to disclose on Devpost:**
+  * Fictional synthetic tenders only; optional `offline_sample_fixture` entries point to `example.invalid`.
+  * Plain text/Markdown and CSV/TSV/JSON schedules only (no PDF, DOCX, XLSX, or OCR). Browser caps: `500 KB` per file, `1.5 MB` total, `500` rows, JSON depth `8`. Server caps: `2 MB` body, `25` addenda, `25` Tavily queries/request, `500,000` chars/doc, `1,500,000` combined doc chars.
+  * Unmatched unbracketed addendum text (`FREE-<seq>-<n>`) is flagged `needs_review` with zero auto-pricing. Matched unbracketed paragraphs stay `needs_review` for mapping confirmation. Deterministic pricing auto-mutates only pack unit flips, quantity edits, and explicit non-negated flat fees (`EUR`/`USD`); `>= 10x` flips, freight terms, unpriced mandates, waived/reduced fees, standards, bonds, and deadlines default to `needs_review`.
+  * Ephemeral in-memory React state only (export HTML/JSON before closing the tab).
+  * Fail-closed server budget defaults are `0` (`NEBIUS_MAX_REQUESTS`, `NEBIUS_MAX_TOKENS_BUDGET`, `TAVILY_MAX_REQUESTS`; `NEBIUS_MAX_OUTPUT_TOKENS` defaults to `1,200`), hard-capped (`50`, `250,000`, `100`, `4,096`), and tracked in memory per server process (restarts reset counters to `0`). Token estimates are conservative UTF-8 heuristics, not provider pricing.
+  * No live Nebius Token Factory or Tavily calls, no confirmed Builder Program funding, no hands-on product feedback, and no final narrated audio video exist yet.
 
 ## Draft Devpost Copy (Update After Live Validation)
 
-* **Tagline:** Audit public tender addenda with exact Unicode SHA-256 citations, chained override tracking, and deterministic integer-cents BoQ recosting.
-* **What it does:** AddendumTrace compares a baseline RFP against ordered addenda and a BoQ CSV, catching hidden unit-basis flips (such as per meter to per 50m roll), negated mandates, freight Incoterms footnotes, and chained partial reverts without double counting. Every clause quote is checked against exact Unicode code-point offsets and SHA-256 digests, and unpriced or ambiguous clauses default to `needs_review`. Static HTML and JSON bid revision briefs export with zero scripts and strict CSP.
-* **Optional AI & Search architecture:** A standalone loopback Node 22 server (`npm run server`) gates explicit opt-in calls to Nebius Token Factory (for structured extraction of clause changes, with strict quote verification and zero model-supplied pricing) and Tavily Search (for standard-reference snippet retrieval labeled `retrieved_unverified`). Update this paragraph with verified live model IDs, metrics, and outcomes only after real execution under verified credits.
-* **What is built today vs next:** The offline deterministic engine, 3 fictional EU/US demos, 53 automated tests, React UI, safe HTML/JSON exports, and hardened loopback server with mocked adapter tests are built and verified. Live Nebius Token Factory validation, product feedback, and the under-3-minute English video with audio remain pending verified credits.
+* **Tagline:** Audit public tender addenda with exact Unicode SHA-256 citations, chained override tracking, bilingual ES/EN schedule import, and deterministic integer-cents BoQ recosting.
+* **What it does:** AddendumTrace compares a baseline RFP against ordered addenda and a CSV, TSV, or JSON cost schedule, catching unit-basis flips (such as per unit to per 10-unit box or per meter to per 50m roll), negated mandates, freight Incoterms footnotes, and chained partial reverts without double counting. It supports four fictional EU/US and bilingual ES/EN tenders plus a BYO `Custom Import` workspace for UTF-8 plain text and European or Anglo decimals. Every quote is checked against exact Unicode code-point offsets and SHA-256 digests, ambiguous or unpriced clauses default to `needs_review`, and self-contained HTML (strict CSP, zero scripts) and JSON briefs export cleanly.
+* **Optional AI & Search architecture:** The browser stays offline-first with zero keys and offers a **Trace & Budget** drawer showing shared-builder request JSON previews, conservative local token estimates, and fail-closed budget meters. A standalone loopback Node 22 server (`npm run server`) gates explicit opt-in calls to Nebius Token Factory (strict quote verification, zero model-supplied pricing) and Tavily Search (sanitized snippets marked `retrieved_unverified`) behind atomic fail-closed zero-default request/token caps. Update this paragraph with live model IDs and measured results only after funded execution.
+* **What is built vs pending:** The offline deterministic engine, 4 fictional cases (including bilingual `ES/EN Licitación`), `Custom Import` upload/paste with failure guards, `Trace & Budget` preview/trace drawer, `116` automated tests across `20` suites, safe HTML/JSON exports, hardened loopback server with mocked adapter tests, and a silent captioned V2 walkthrough (`demo-addendum-trace.mp4`) are built and verified. Confirmed Builder Program funding, live direct Nebius Token Factory integration evidence, product feedback, and the final narrated under-3-minute English video remain pending.

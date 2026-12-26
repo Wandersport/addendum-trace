@@ -271,7 +271,7 @@ export interface IntegrationReport {
   engineMode: 'deterministic-local' | 'server-deterministic' | 'server-nebius-tavily';
   nebius: {
     requested: boolean;
-    status: 'not_requested' | 'skipped_missing_key' | 'ok' | 'partial_review' | 'error';
+    status: 'not_requested' | 'skipped_missing_key' | 'blocked_budget' | 'ok' | 'partial_review' | 'error';
     fastModel: string | null;
     reasoningModel: string | null;
     findingsAccepted: number;
@@ -281,12 +281,13 @@ export interface IntegrationReport {
   };
   tavily: {
     requested: boolean;
-    status: 'not_requested' | 'skipped_missing_key' | 'ok' | 'partial_unverified' | 'error';
+    status: 'not_requested' | 'skipped_missing_key' | 'blocked_budget' | 'ok' | 'partial_unverified' | 'error';
     standardsChecked: number;
     standardsRetrieved?: number;
     standardsVerified: number;
     message: string;
   };
+  providerTrace?: import('./providerTrace.ts').ProviderTraceSnapshot;
 }
 
 export interface CsvParseError {

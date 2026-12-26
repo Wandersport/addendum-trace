@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { TENDER_CASES, getCaseById } from './engine/cases.ts';
 import {
   buildBidRevisionBriefPayload,
@@ -6,10 +6,24 @@ import {
   renderBidRevisionBriefJson,
   sanitizeExternalUrl,
 } from './engine/export.ts';
+import {
+  createCustomStarterDraft,
+  detectScheduleFormat,
+  linesToCanonicalCsv,
+  parseBoqJson,
+} from './engine/import.ts';
 import { formatBps, formatCents } from './engine/money.ts';
 import { traceTender } from './engine/tracer.ts';
+import {
+  DEFAULT_NEBIUS_BASE_URL,
+  DEFAULT_TAVILY_URL,
+  safeEndpointLabel,
+  type BudgetSnapshot,
+  type ProviderTraceSnapshot,
+} from './engine/providerTrace.ts';
 import type {
   BoqLineAdjustment,
+  ExternalStandardEvidence,
   ReviewDecision,
   TenderCaseDefinition,
   TraceRequest,
@@ -17,6 +31,7 @@ import type {
 } from './engine/types.ts';
 import { BoqTab } from './components/BoqTab.tsx';
 import { DiffView } from './components/DiffView.tsx';
+import { ProviderTraceDrawer } from './components/ProviderTraceDrawer.tsx';
 import {
   isAllowedLoopbackServerUrl,
   ServerPanel,
@@ -28,6 +43,9 @@ type WorkspaceTab = 'diff' | 'boq' | 'risks' | 'sources' | 'server';
 type FindingFilter = 'all' | 'review' | 'high' | 'unit_flip' | 'chained' | 'freight_mandate';
 type RiskFilter = 'all' | 'critical' | 'high' | 'review_required' | 'mitigated';
 
+const CUSTOM_CASE_ID = 'custom-upload';
+const EMPTY_FIXTURES: ExternalStandardEvidence[] = [];
+
 interface CaseWorkspaceState {
   draft: EditableCaseDraft;
   reviewDecisions: Record<string, ReviewDecision>;
@@ -35,7 +53,13 @@ interface CaseWorkspaceState {
   targetMarginBps: number | undefined;
   useOfflineSampleFixtures: boolean;
   serverResult: TraceResult | null;
+  lastServerTrace: ProviderTraceSnapshot | null;
+  lastServerUrl: string | null;
   serverStale: boolean;
+}
+
+function normalizeServerBaseUrl(raw: string): string {
+  return raw.trim().replace(/\/+$/, '');
 }
 
 const WORKSPACE_TABS: WorkspaceTab[] = ['diff', 'boq', 'risks', 'sources', 'server'];
@@ -64,6 +88,22 @@ function createInitialCaseState(def: TenderCaseDefinition): CaseWorkspaceState {
     targetMarginBps: undefined,
     useOfflineSampleFixtures: false,
     serverResult: null,
+    lastServerTrace: null,
+    lastServerUrl: null,
+    serverStale: false,
+  };
+}
+
+function createCustomCaseState(): CaseWorkspaceState {
+  return {
+    draft: createCustomStarterDraft(),
+    reviewDecisions: {},
+    lineAdjustments: {},
+    targetMarginBps: undefined,
+    useOfflineSampleFixtures: false,
+    serverResult: null,
+    lastServerTrace: null,
+    lastServerUrl: null,
     serverStale: false,
   };
 }
@@ -73,7 +113,52 @@ function buildInitialStore(): Record<string, CaseWorkspaceState> {
   for (const def of TENDER_CASES) {
     store[def.id] = createInitialCaseState(def);
   }
+  store[CUSTOM_CASE_ID] = createCustomCaseState();
   return store;
+}
+
+function buildInitialLastValidMap(store: Record<string, CaseWorkspaceState>): Record<string, TraceResult> {
+  const map: Record<string, TraceResult> = {};
+  for (const [id, state] of Object.entries(store)) {
+    const res = traceTender(buildTraceRequestFromDraft(state.draft, EMPTY_FIXTURES, {}));
+    if (res.lines.length > 0 && res.csvErrors.length === 0) {
+      map[id] = res;
+    }
+  }
+  return map;
+}
+
+function buildTraceRequestFromDraft(
+  draft: EditableCaseDraft,
+  fixtures: ExternalStandardEvidence[],
+  opts: {
+    targetMarginBps?: number;
+    reviewDecisions?: Record<string, ReviewDecision>;
+    lineAdjustments?: Record<string, BoqLineAdjustment>;
+    useOfflineSampleFixtures?: boolean;
+    useNebius?: boolean;
+    lookupStandards?: boolean;
+    boqCsvOverride?: string;
+  },
+): TraceRequest {
+  return {
+    caseId: draft.caseId,
+    title: draft.title,
+    buyer: draft.buyer,
+    jurisdiction: draft.jurisdiction,
+    referenceCode: draft.referenceCode,
+    currency: draft.currency,
+    baseline: draft.baseline,
+    addenda: draft.addenda,
+    boqCsv: opts.boqCsvOverride ?? draft.boqCsv,
+    targetMarginBps: opts.targetMarginBps,
+    reviewDecisions: opts.reviewDecisions,
+    lineAdjustments: opts.lineAdjustments,
+    useOfflineSampleFixtures: Boolean(opts.useOfflineSampleFixtures),
+    externalStandards: opts.useOfflineSampleFixtures ? fixtures : undefined,
+    useNebius: Boolean(opts.useNebius),
+    lookupStandards: Boolean(opts.lookupStandards),
+  };
 }
 
 function safeFileSlug(raw: string): string {
@@ -99,32 +184,26 @@ function downloadTextFile(filename: string, content: string, mimeType: string): 
 
 function buildTraceRequest(
   state: CaseWorkspaceState,
-  def: TenderCaseDefinition,
-  options: { useNebius?: boolean; lookupStandards?: boolean } = {},
+  fixtures: ExternalStandardEvidence[],
+  options: { useNebius?: boolean; lookupStandards?: boolean; boqCsvOverride?: string } = {},
 ): TraceRequest {
-  return {
-    caseId: state.draft.caseId,
-    title: state.draft.title,
-    buyer: state.draft.buyer,
-    jurisdiction: state.draft.jurisdiction,
-    referenceCode: state.draft.referenceCode,
-    currency: state.draft.currency,
-    baseline: state.draft.baseline,
-    addenda: state.draft.addenda,
-    boqCsv: state.draft.boqCsv,
+  return buildTraceRequestFromDraft(state.draft, fixtures, {
     targetMarginBps: state.targetMarginBps,
     reviewDecisions: state.reviewDecisions,
     lineAdjustments: state.lineAdjustments,
     useOfflineSampleFixtures: state.useOfflineSampleFixtures,
-    externalStandards: state.useOfflineSampleFixtures ? def.offlineStandardFixtures : undefined,
-    useNebius: Boolean(options.useNebius),
-    lookupStandards: Boolean(options.lookupStandards),
-  };
+    useNebius: options.useNebius,
+    lookupStandards: options.lookupStandards,
+    boqCsvOverride: options.boqCsvOverride,
+  });
 }
 
 export function App() {
   const [activeCaseId, setActiveCaseId] = useState<string>(TENDER_CASES[0]!.id);
   const [store, setStore] = useState<Record<string, CaseWorkspaceState>>(buildInitialStore);
+  const [lastValidByCase, setLastValidByCase] = useState<Record<string, TraceResult>>(() =>
+    buildInitialLastValidMap(buildInitialStore()),
+  );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('diff');
   const [findingFilter, setFindingFilter] = useState<FindingFilter>('all');
   const [findingQuery, setFindingQuery] = useState('');
@@ -137,32 +216,108 @@ export function App() {
   const [useNebius, setUseNebius] = useState(false);
   const [lookupStandards, setLookupStandards] = useState(false);
   const [serverHealth, setServerHealth] = useState<ServerHealthSnapshot | null>(null);
+  const [latestServerBudget, setLatestServerBudget] = useState<BudgetSnapshot | null>(null);
   const [serverBusy, setServerBusy] = useState(false);
   const [serverError, setServerError] = useState('');
   const [serverStatus, setServerStatus] = useState('');
+  const [traceDrawerOpen, setTraceDrawerOpen] = useState(false);
+  const [sourceResetSeq, setSourceResetSeq] = useState(0);
+  const traceTriggerRef = useRef<HTMLButtonElement | null>(null);
 
-  const activeCaseDef = getCaseById(activeCaseId);
-  const activeState = store[activeCaseDef.id] ?? createInitialCaseState(activeCaseDef);
+  const activeCaseIdRef = useRef<string>(activeCaseId);
+  const caseEpochRef = useRef<Record<string, number>>({});
+  const traceSeqByCaseRef = useRef<Record<string, number>>({});
+  const serverUrlRef = useRef<string>(normalizeServerBaseUrl('http://127.0.0.1:8787'));
+  const healthSeqRef = useRef<number>(0);
+  const budgetSeqRef = useRef<number>(0);
+  const latestServerBudgetRef = useRef<BudgetSnapshot | null>(null);
+  const busyCountRef = useRef<number>(0);
+
+  activeCaseIdRef.current = activeCaseId;
+
+  const bumpCaseEpoch = (caseId: string): number => {
+    const next = (caseEpochRef.current[caseId] ?? 0) + 1;
+    caseEpochRef.current[caseId] = next;
+    return next;
+  };
+
+  const beginBusy = () => {
+    busyCountRef.current += 1;
+    setServerBusy(true);
+  };
+
+  const endBusy = () => {
+    busyCountRef.current = Math.max(0, busyCountRef.current - 1);
+    setServerBusy(busyCountRef.current > 0);
+  };
+
+  const isCustomMode = activeCaseId === CUSTOM_CASE_ID;
+  const activeCaseDef = isCustomMode ? null : getCaseById(activeCaseId);
+  const activeFixtures = activeCaseDef ? activeCaseDef.offlineStandardFixtures : EMPTY_FIXTURES;
+  const activeState =
+    store[activeCaseId] ?? (isCustomMode ? createCustomCaseState() : createInitialCaseState(activeCaseDef!));
 
   const localTrace = useMemo(
-    () => traceTender(buildTraceRequest(activeState, activeCaseDef)),
-    [activeState, activeCaseDef],
+    () => traceTender(buildTraceRequest(activeState, activeFixtures)),
+    [activeState, activeFixtures],
   );
 
-  const activeTrace = activeState.serverResult ?? localTrace;
-  const serverActive = Boolean(activeState.serverResult);
+  const scheduleFailedEmpty = localTrace.csvErrors.length > 0 && localTrace.lines.length === 0;
+  const lastValidForCase = lastValidByCase[activeCaseId] ?? null;
+  const showingLastValidFallback =
+    !activeState.serverResult && scheduleFailedEmpty && lastValidForCase !== null;
 
-  const updateActiveCase = (updater: (prev: CaseWorkspaceState) => CaseWorkspaceState) => {
+  useEffect(() => {
+    if (!scheduleFailedEmpty && localTrace.csvErrors.length === 0 && localTrace.lines.length > 0) {
+      setLastValidByCase((prev) =>
+        prev[activeCaseId] === localTrace
+          ? prev
+          : {
+              ...prev,
+              [activeCaseId]: localTrace,
+            },
+      );
+    }
+  }, [activeCaseId, localTrace, scheduleFailedEmpty]);
+
+  const activeTrace =
+    activeState.serverResult ?? (showingLastValidFallback ? lastValidForCase : localTrace);
+  const serverActive = Boolean(activeState.serverResult);
+  const liveCsvErrors = activeState.serverResult ? activeState.serverResult.csvErrors : localTrace.csvErrors;
+  const hasInvalidSchedule =
+    localTrace.csvErrors.length > 0 ||
+    localTrace.lines.length === 0 ||
+    (activeState.serverResult !== null &&
+      (activeState.serverResult.csvErrors.length > 0 || activeState.serverResult.lines.length === 0));
+  const scheduleBlockedMessage = hasInvalidSchedule
+    ? liveCsvErrors.length > 0
+      ? `Blocked: fix ${liveCsvErrors.length} cost schedule error(s) in Edit Sources & CSV (${liveCsvErrors[0]?.message ?? 'invalid schedule'}).`
+      : 'Blocked: cost schedule contains zero valid rows. Add valid rows in Edit Sources & CSV.'
+    : '';
+  const currentServerBase = normalizeServerBaseUrl(serverUrl);
+  const effectiveServerBudget = serverHealth?.budget ?? latestServerBudget;
+
+  const updateCaseById = (
+    caseId: string,
+    updater: (prev: CaseWorkspaceState) => CaseWorkspaceState,
+  ) => {
     setStore((prev) => {
-      const current = prev[activeCaseDef.id] ?? createInitialCaseState(activeCaseDef);
+      const custom = caseId === CUSTOM_CASE_ID;
+      const current =
+        prev[caseId] ?? (custom ? createCustomCaseState() : createInitialCaseState(getCaseById(caseId)));
       return {
         ...prev,
-        [activeCaseDef.id]: updater(current),
+        [caseId]: updater(current),
       };
     });
   };
 
+  const updateActiveCase = (updater: (prev: CaseWorkspaceState) => CaseWorkspaceState) => {
+    updateCaseById(activeCaseId, updater);
+  };
+
   const applyLocalMutation = (updater: (prev: CaseWorkspaceState) => CaseWorkspaceState) => {
+    bumpCaseEpoch(activeCaseId);
     updateActiveCase((prev) => {
       const next = updater(prev);
       if (prev.serverResult) {
@@ -177,7 +332,25 @@ export function App() {
     setExportNotice('');
   };
 
+  const handleChangeServerUrl = (nextUrl: string) => {
+    const prevBase = serverUrlRef.current;
+    const nextBase = normalizeServerBaseUrl(nextUrl);
+    setServerUrl(nextUrl);
+    if (nextBase !== prevBase) {
+      serverUrlRef.current = nextBase;
+      healthSeqRef.current += 1;
+      budgetSeqRef.current += 1;
+      latestServerBudgetRef.current = null;
+      setServerHealth(null);
+      setLatestServerBudget(null);
+      setServerError('');
+      setServerStatus('');
+    }
+  };
+
   const handleSelectCase = (caseId: string) => {
+    const enteringCustom = caseId === CUSTOM_CASE_ID && activeCaseId !== CUSTOM_CASE_ID;
+    activeCaseIdRef.current = caseId;
     setActiveCaseId(caseId);
     setFindingFilter('all');
     setFindingQuery('');
@@ -187,15 +360,81 @@ export function App() {
     setExportNotice('');
     setServerError('');
     setServerStatus('');
+    if (enteringCustom) {
+      setActiveTab('sources');
+    }
   };
 
-  const handleResetActiveCase = () => {
-    updateActiveCase(() => createInitialCaseState(activeCaseDef));
+  const handleResetActiveCase = (remountSourceEditor = true) => {
+    bumpCaseEpoch(activeCaseId);
+    updateActiveCase(() => (isCustomMode ? createCustomCaseState() : createInitialCaseState(activeCaseDef!)));
     setSelectedFindingId(null);
     setSelectedLineId(null);
     setServerError('');
     setServerStatus('');
-    setExportNotice(`Reset ${activeCaseDef.shortLabel} to its built-in sample documents.`);
+    if (remountSourceEditor) {
+      setSourceResetSeq((n) => n + 1);
+    }
+    setExportNotice(
+      isCustomMode
+        ? 'Loaded bilingual ES/EN custom starter sample.'
+        : `Reset ${activeCaseDef!.shortLabel} to its built-in sample documents.`,
+    );
+  };
+
+  const handleClearCustom = () => {
+    const today = new Date().toISOString().slice(0, 10);
+    bumpCaseEpoch(activeCaseId);
+    updateActiveCase(() => ({
+      draft: {
+        caseId: CUSTOM_CASE_ID,
+        title: 'Custom Tender Analysis',
+        buyer: 'Custom Contracting Authority',
+        jurisdiction: 'EU',
+        referenceCode: 'CUSTOM-2027-01',
+        currency: 'EUR',
+        submissionWindow: 'Local browser session only',
+        scenarioSummary:
+          'Paste or upload arbitrary baseline RFP text, addendum files (.txt/.md), and a CSV or JSON cost schedule.',
+        baseline: {
+          id: 'custom-baseline',
+          kind: 'baseline',
+          addendumSeq: 0,
+          title: 'Custom Baseline RFP',
+          reference: 'RFP-CUSTOM-0',
+          issuedDate: today,
+          text: '',
+        },
+        addenda: [
+          {
+            id: 'custom-add-1',
+            kind: 'addendum',
+            addendumSeq: 1,
+            title: 'Custom Addendum 1',
+            reference: 'ADD-CUSTOM-1',
+            issuedDate: today,
+            text: '',
+          },
+        ],
+        boqCsv: '',
+      },
+      reviewDecisions: {},
+      lineAdjustments: {},
+      targetMarginBps: undefined,
+      useOfflineSampleFixtures: false,
+      serverResult: null,
+      lastServerTrace: null,
+      lastServerUrl: null,
+      serverStale: false,
+    }));
+    setLastValidByCase((prev) => {
+      const next = { ...prev };
+      delete next[CUSTOM_CASE_ID];
+      return next;
+    });
+    setSelectedFindingId(null);
+    setSelectedLineId(null);
+    setExportNotice('Cleared custom inputs.');
   };
 
   const handleSaveDecision = (decision: ReviewDecision) => {
@@ -254,6 +493,10 @@ export function App() {
   };
 
   const handleDownloadHtml = () => {
+    if (hasInvalidSchedule) {
+      setExportNotice(`HTML export blocked. ${scheduleBlockedMessage}`);
+      return;
+    }
     const payload = buildBidRevisionBriefPayload(activeTrace, activeState.reviewDecisions);
     const html = renderBidRevisionBriefHtml(payload);
     const filename = `addendum-trace-${safeFileSlug(activeTrace.referenceCode)}.html`;
@@ -262,6 +505,10 @@ export function App() {
   };
 
   const handleDownloadJson = () => {
+    if (hasInvalidSchedule) {
+      setExportNotice(`JSON export blocked. ${scheduleBlockedMessage}`);
+      return;
+    }
     const payload = buildBidRevisionBriefPayload(activeTrace, activeState.reviewDecisions);
     const json = renderBidRevisionBriefJson(payload);
     const filename = `addendum-trace-${safeFileSlug(activeTrace.referenceCode)}.json`;
@@ -276,8 +523,11 @@ export function App() {
       setServerError('Server URL must be http://127.0.0.1 or http://localhost.');
       return;
     }
-    const base = serverUrl.trim().replace(/\/+$/, '');
-    setServerBusy(true);
+    const base = normalizeServerBaseUrl(serverUrl);
+    serverUrlRef.current = base;
+    const reqSeq = (healthSeqRef.current += 1);
+    const startBudgetSeq = budgetSeqRef.current;
+    beginBusy();
     try {
       const res = await fetch(`${base}/health`, { method: 'GET' });
       if (!res.ok) {
@@ -287,23 +537,47 @@ export function App() {
       if (!data.ok || typeof data.service !== 'string') {
         throw new Error('Unexpected health payload from server.');
       }
-      setServerHealth({
+      if (reqSeq !== healthSeqRef.current || base !== serverUrlRef.current) {
+        return;
+      }
+      const keepNewerBudget = budgetSeqRef.current > startBudgetSeq;
+      const safeNebiusUrl = String(data.nebiusBaseUrl ?? '').trim()
+        ? safeEndpointLabel(String(data.nebiusBaseUrl))
+        : DEFAULT_NEBIUS_BASE_URL;
+      const safeTavilyUrl = String(data.tavilyEndpointUrl ?? '').trim()
+        ? safeEndpointLabel(String(data.tavilyEndpointUrl))
+        : DEFAULT_TAVILY_URL;
+
+      setServerHealth((prev) => ({
         ok: true,
-        service: data.service,
+        service: data.service!,
         nebiusConfigured: Boolean(data.nebiusConfigured),
         tavilyConfigured: Boolean(data.tavilyConfigured),
-        nebiusBaseUrl: String(data.nebiusBaseUrl ?? ''),
+        nebiusBaseUrl: safeNebiusUrl,
+        tavilyEndpointUrl: safeTavilyUrl,
         configuredModelFast: String(data.configuredModelFast ?? ''),
         configuredModelReasoning: String(data.configuredModelReasoning ?? ''),
+        budget: keepNewerBudget
+          ? (prev?.budget ?? latestServerBudgetRef.current ?? data.budget)
+          : data.budget,
         checkedAt: new Date().toISOString(),
-      });
+      }));
+      if (!keepNewerBudget && data.budget) {
+        latestServerBudgetRef.current = data.budget;
+        setLatestServerBudget(data.budget);
+      }
       setServerStatus(`Connected to ${data.service} at ${base}.`);
     } catch (err) {
+      if (reqSeq !== healthSeqRef.current || base !== serverUrlRef.current) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Connection failed.';
       setServerHealth(null);
+      latestServerBudgetRef.current = null;
+      setLatestServerBudget(null);
       setServerError(`Local server unreachable (${msg}). Start it with "npm run server".`);
     } finally {
-      setServerBusy(false);
+      endBusy();
     }
   };
 
@@ -314,12 +588,33 @@ export function App() {
       setServerError('Server URL must be http://127.0.0.1 or http://localhost.');
       return;
     }
-    const base = serverUrl.trim().replace(/\/+$/, '');
-    setServerBusy(true);
+    if (hasInvalidSchedule) {
+      setServerError(`Server trace blocked. ${scheduleBlockedMessage}`);
+      return;
+    }
+    const reqCaseId = activeCaseId;
+    const reqEpoch = caseEpochRef.current[reqCaseId] ?? 0;
+    const reqTraceSeq = (traceSeqByCaseRef.current[reqCaseId] ?? 0) + 1;
+    traceSeqByCaseRef.current[reqCaseId] = reqTraceSeq;
+    const reqState = activeState;
+    const reqFixtures = activeFixtures;
+    const base = normalizeServerBaseUrl(serverUrl);
+    serverUrlRef.current = base;
+
+    beginBusy();
     try {
-      const reqBody = buildTraceRequest(activeState, activeCaseDef, {
+      let boqCsvOverride: string | undefined;
+      if (detectScheduleFormat(reqState.draft.boqCsv) === 'json') {
+        const parsed = parseBoqJson(reqState.draft.boqCsv);
+        if (parsed.errors.length > 0 || parsed.lines.length === 0) {
+          throw new Error(parsed.errors[0]?.message ?? 'Invalid JSON cost schedule.');
+        }
+        boqCsvOverride = linesToCanonicalCsv(parsed.lines);
+      }
+      const reqBody = buildTraceRequest(reqState, reqFixtures, {
         useNebius,
         lookupStandards,
+        boqCsvOverride,
       });
       const res = await fetch(`${base}/tenders/trace`, {
         method: 'POST',
@@ -338,19 +633,56 @@ export function App() {
       if (!traceRes || !Array.isArray(traceRes.findings) || !Array.isArray(traceRes.lines)) {
         throw new Error('Server returned an unexpected trace payload.');
       }
-      updateActiveCase((prev) => ({
+
+      const sameServerUrl = serverUrlRef.current === base;
+      const sameCaseAndEpoch =
+        (caseEpochRef.current[reqCaseId] ?? 0) === reqEpoch &&
+        (traceSeqByCaseRef.current[reqCaseId] ?? 0) === reqTraceSeq;
+
+      // Always record the latest server budget snapshot for the active URL, even if local edits discarded the trace payload.
+      if (sameServerUrl && traceRes.integration.providerTrace?.budget) {
+        const freshBudget = traceRes.integration.providerTrace.budget;
+        budgetSeqRef.current += 1;
+        latestServerBudgetRef.current = freshBudget;
+        setLatestServerBudget(freshBudget);
+        setServerHealth((prev) => (prev ? { ...prev, budget: freshBudget } : prev));
+      }
+
+      if (!sameCaseAndEpoch || !sameServerUrl) {
+        if (activeCaseIdRef.current === reqCaseId) {
+          setServerStatus(
+            !sameCaseAndEpoch
+              ? 'Discarded delayed server trace because local inputs changed while the request was in flight.'
+              : 'Discarded delayed server trace from previous server URL.',
+          );
+        }
+        return;
+      }
+
+      updateCaseById(reqCaseId, (prev) => ({
         ...prev,
         serverResult: traceRes,
+        lastServerTrace: traceRes.integration.providerTrace ?? null,
+        lastServerUrl: base,
         serverStale: false,
       }));
-      setServerStatus(
-        `Server trace complete (${traceRes.integration.engineMode}). ${traceRes.findings.length} finding(s), ${traceRes.spanValidation.validSpans}/${traceRes.spanValidation.totalSpans} spans exact.`,
-      );
+      if (activeCaseIdRef.current === reqCaseId) {
+        setServerStatus(
+          `Server trace complete (${traceRes.integration.engineMode}). ${traceRes.findings.length} finding(s), ${traceRes.spanValidation.validSpans}/${traceRes.spanValidation.totalSpans} spans exact.`,
+        );
+      }
     } catch (err) {
+      const sameServerUrl = serverUrlRef.current === base;
+      const sameCaseAndEpoch =
+        (caseEpochRef.current[reqCaseId] ?? 0) === reqEpoch &&
+        (traceSeqByCaseRef.current[reqCaseId] ?? 0) === reqTraceSeq;
+      if (!sameServerUrl || !sameCaseAndEpoch || activeCaseIdRef.current !== reqCaseId) {
+        return;
+      }
       const msg = err instanceof Error ? err.message : 'Request failed.';
       setServerError(`Server trace failed (${msg}). Remaining in offline deterministic mode.`);
     } finally {
-      setServerBusy(false);
+      endBusy();
     }
   };
 
@@ -432,6 +764,24 @@ export function App() {
         ? 'Server deterministic'
         : 'Offline deterministic';
 
+  const currentBoqLineIds = useMemo(
+    () => localTrace.lines.map((line) => line.lineId),
+    [localTrace.lines],
+  );
+  const currentStandardRefs = useMemo(
+    () => localTrace.standards.map((std) => ({ code: std.code, clauseIds: std.clauseIds })),
+    [localTrace.standards],
+  );
+  const drawerLiveTrace = activeState.lastServerTrace;
+  const drawerTriggerBadge =
+    drawerLiveTrace && !activeState.serverStale
+      ? drawerLiveTrace.totals.outboundAttempts > 0
+        ? `Live: ${drawerLiveTrace.totals.outboundAttempts}`
+        : 'Server: 0'
+      : drawerLiveTrace && activeState.serverStale
+        ? 'Stale'
+        : 'Preview';
+
   return (
     <div className="app-shell">
       <header className="masthead">
@@ -449,13 +799,46 @@ export function App() {
               <span className="mode-dot" aria-hidden="true" />
               {modeLabel}
             </span>
-            <button type="button" className="btn btn-primary" onClick={handleDownloadHtml}>
+            <button
+              ref={traceTriggerRef}
+              type="button"
+              className="btn btn-secondary trace-trigger-btn"
+              aria-haspopup="dialog"
+              aria-expanded={traceDrawerOpen}
+              onClick={() => setTraceDrawerOpen(true)}
+            >
+              Trace & Budget
+              <span
+                className={`trace-trigger-pill ${
+                  drawerLiveTrace && !activeState.serverStale && drawerLiveTrace.totals.outboundAttempts > 0
+                    ? 'is-live'
+                    : drawerLiveTrace && activeState.serverStale
+                      ? 'is-stale'
+                      : ''
+                }`}
+              >
+                {drawerTriggerBadge}
+              </span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              disabled={hasInvalidSchedule}
+              title={hasInvalidSchedule ? scheduleBlockedMessage : undefined}
+              onClick={handleDownloadHtml}
+            >
               Download HTML brief
             </button>
-            <button type="button" className="btn btn-secondary" onClick={handleDownloadJson}>
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={hasInvalidSchedule}
+              title={hasInvalidSchedule ? scheduleBlockedMessage : undefined}
+              onClick={handleDownloadJson}
+            >
               Download JSON
             </button>
-            <button type="button" className="btn btn-ghost" onClick={handleResetActiveCase}>
+            <button type="button" className="btn btn-ghost" onClick={() => handleResetActiveCase(true)}>
               Reset case
             </button>
           </div>
@@ -465,7 +848,7 @@ export function App() {
       <section className="case-bar" aria-label="Tender case selection">
         <div className="case-bar-inner">
           <div className="case-selector-row">
-            <div className="case-tabs" role="group" aria-label="Fictional procurement cases">
+            <div className="case-tabs" role="group" aria-label="Fictional procurement cases and custom import">
               {TENDER_CASES.map((def) => (
                 <button
                   key={def.id}
@@ -478,6 +861,15 @@ export function App() {
                   <span>{def.shortLabel}</span>
                 </button>
               ))}
+              <button
+                type="button"
+                className={`case-tab case-tab-custom ${isCustomMode ? 'active' : ''}`}
+                aria-pressed={isCustomMode}
+                onClick={() => handleSelectCase(CUSTOM_CASE_ID)}
+              >
+                <span className="juris-tag">BYO</span>
+                <span>Custom Import</span>
+              </button>
             </div>
             <span className="muted mono" style={{ fontSize: '11.5px' }}>
               {activeState.draft.referenceCode} | {activeState.draft.currency} | {activeState.draft.submissionWindow}
@@ -488,7 +880,7 @@ export function App() {
             <h2 className="case-title">{activeState.draft.title}</h2>
             <div className="case-meta">
               <span>{activeState.draft.buyer}</span>
-              <span className="mono">{activeTrace.documents.length} docs</span>
+              <span className="mono">{localTrace.documents.length} docs</span>
               <span className="mono">{s.latencyMs.toFixed(2)} ms trace</span>
             </div>
           </div>
@@ -504,11 +896,32 @@ export function App() {
           </div>
         )}
 
-        {activeTrace.csvErrors.length > 0 && (
+        {showingLastValidFallback && (
+          <div className="upload-alert upload-alert-error" role="alert">
+            <strong>Showing last valid results.</strong> HTML/JSON export and server trace dispatch are blocked until resolved. Current cost schedule has {liveCsvErrors.length} error(s):{' '}
+            {liveCsvErrors[0]?.message}{' '}
+            <button
+              type="button"
+              className="btn-link"
+              onClick={() => setActiveTab('sources')}
+            >
+              Fix in Edit Sources & CSV
+            </button>
+          </div>
+        )}
+
+        {!showingLastValidFallback && hasInvalidSchedule && (
           <div className="review-notes-box" role="alert" style={{ marginBottom: '12px', marginTop: 0 }}>
-            <h4>BoQ CSV parse issues ({activeTrace.csvErrors.length})</h4>
+            <h4>
+              {liveCsvErrors.length > 0
+                ? `Cost schedule parse issues (${liveCsvErrors.length})`
+                : 'Cost schedule has zero valid rows'}
+            </h4>
             <p style={{ margin: 0, fontSize: '12.5px' }}>
-              Open the Edit Sources & CSV tab to inspect and resolve malformed BoQ rows.
+              {liveCsvErrors.length > 0
+                ? `${liveCsvErrors[0]?.message} `
+                : 'Add at least one valid row. '}
+              HTML/JSON export and server trace dispatch are blocked until resolved in the Edit Sources & CSV tab.
             </p>
           </div>
         )}
@@ -715,7 +1128,21 @@ export function App() {
 
               {selectedFinding ? (
                 <DiffView
-                  key={`${selectedFinding.findingId}:${activeState.reviewDecisions[selectedFinding.findingId]?.decidedAt ?? 'none'}`}
+                  key={[
+                    activeCaseId,
+                    sourceResetSeq,
+                    selectedFinding.findingId,
+                    selectedFinding.oldSpan.sha256,
+                    selectedFinding.newSpan.sha256,
+                    selectedFinding.oldSpan.start,
+                    selectedFinding.oldSpan.end,
+                    selectedFinding.newSpan.start,
+                    selectedFinding.newSpan.end,
+                    selectedFinding.proposedMultiplierFactor ?? 'none',
+                    selectedFinding.proposedQuantityMilli ?? 'none',
+                    selectedFinding.proposedFlatFeeCents ?? 'none',
+                    JSON.stringify(activeState.reviewDecisions[selectedFinding.findingId] ?? null),
+                  ].join(':')}
                   finding={selectedFinding}
                   decision={activeState.reviewDecisions[selectedFinding.findingId]}
                   onSaveDecision={handleSaveDecision}
@@ -964,16 +1391,20 @@ export function App() {
         {activeTab === 'sources' && (
           <div id="panel-sources" role="tabpanel" aria-labelledby="tab-sources">
             <SourceEditor
+              key={`${activeCaseId}:${sourceResetSeq}`}
               draft={activeState.draft}
-              documents={activeTrace.documents}
-              csvErrors={activeTrace.csvErrors}
+              documents={localTrace.documents}
+              csvErrors={liveCsvErrors}
+              isCustomMode={isCustomMode}
+              showingLastValidFallback={showingLastValidFallback}
               onChangeDraft={(nextDraft) =>
                 applyLocalMutation((prev) => ({
                   ...prev,
                   draft: nextDraft,
                 }))
               }
-              onResetCase={handleResetActiveCase}
+              onResetCase={() => handleResetActiveCase(false)}
+              onClearCustom={isCustomMode ? handleClearCustom : undefined}
             />
           </div>
         )}
@@ -982,7 +1413,7 @@ export function App() {
           <div id="panel-server" role="tabpanel" aria-labelledby="tab-server">
             <ServerPanel
               serverUrl={serverUrl}
-              onChangeServerUrl={setServerUrl}
+              onChangeServerUrl={handleChangeServerUrl}
               useNebius={useNebius}
               onChangeUseNebius={setUseNebius}
               lookupStandards={lookupStandards}
@@ -999,22 +1430,58 @@ export function App() {
               serverActive={serverActive}
               serverStale={activeState.serverStale}
               busy={serverBusy}
+              scheduleBlockedMessage={scheduleBlockedMessage}
               errorMessage={serverError}
               statusMessage={serverStatus}
               onCheckHealth={handleCheckHealth}
               onRunServerTrace={handleRunServerTrace}
               onClearServerResult={() => {
+                bumpCaseEpoch(activeCaseId);
                 updateActiveCase((prev) => ({
                   ...prev,
                   serverResult: null,
+                  lastServerTrace: null,
+                  lastServerUrl: null,
                   serverStale: false,
                 }));
                 setServerStatus('Returned to local offline deterministic calculation.');
               }}
+              onOpenTraceDrawer={() => setTraceDrawerOpen(true)}
             />
           </div>
         )}
       </main>
+
+      <ProviderTraceDrawer
+        isOpen={traceDrawerOpen}
+        onClose={() => setTraceDrawerOpen(false)}
+        triggerRef={traceTriggerRef}
+        caseTitle={activeState.draft.title}
+        referenceCode={activeState.draft.referenceCode}
+        baseline={activeState.draft.baseline}
+        addenda={activeState.draft.addenda}
+        boqLineIds={currentBoqLineIds}
+        standards={currentStandardRefs}
+        useNebius={useNebius}
+        lookupStandards={lookupStandards}
+        serverHealthBudget={effectiveServerBudget}
+        serverHealthModels={
+          serverHealth
+            ? {
+                baseUrl: serverHealth.nebiusBaseUrl,
+                tavilyEndpointUrl: serverHealth.tavilyEndpointUrl,
+                fastModel: serverHealth.configuredModelFast,
+                reasoningModel: serverHealth.configuredModelReasoning,
+              }
+            : null
+        }
+        liveTrace={drawerLiveTrace}
+        liveTraceBudgetMatchesUrl={Boolean(
+          activeState.lastServerUrl && activeState.lastServerUrl === currentServerBase,
+        )}
+        serverStale={activeState.serverStale}
+        onOpenServerTab={() => setActiveTab('server')}
+      />
 
       <footer className="footer">
         <div className="footer-inner">

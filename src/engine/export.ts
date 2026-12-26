@@ -1,5 +1,17 @@
 import { formatBps, formatCents, formatQtyMilli } from './money.ts';
-import type { ReviewDecision, TraceResult } from './types.ts';
+import type { CsvParseError, ReviewDecision, TraceResult } from './types.ts';
+
+const ALLOWED_SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
+
+function safeSeverityClass(raw: unknown): string {
+  const normalized = String(raw ?? '').toLowerCase();
+  return ALLOWED_SEVERITIES.has(normalized) ? normalized : 'medium';
+}
+
+function escapeNum(raw: unknown): string {
+  const n = Number(raw);
+  return Number.isFinite(n) ? escapeHtml(String(n)) : '0';
+}
 
 export function escapeHtml(raw: string): string {
   return String(raw)
@@ -83,6 +95,7 @@ export interface BidRevisionBriefPayload {
     };
   };
   spanValidation: TraceResult['spanValidation'];
+  csvErrors?: CsvParseError[];
   documents: TraceResult['documents'];
   findings: TraceResult['findings'];
   lines: TraceResult['lines'];
@@ -128,6 +141,7 @@ export function buildBidRevisionBriefPayload(
       },
     },
     spanValidation: result.spanValidation,
+    csvErrors: result.csvErrors,
     documents: result.documents,
     findings: result.findings,
     lines: result.lines,
@@ -151,56 +165,67 @@ export function renderBidRevisionBriefHtml(payload: BidRevisionBriefPayload): st
   const docRows = payload.documents
     .map(
       (doc) => `<tr>
-        <td>${escapeHtml(doc.kind === 'baseline' ? 'Baseline RFP' : `Addendum ${doc.addendumSeq}`)}</td>
-        <td>${escapeHtml(doc.reference)}</td>
-        <td>${escapeHtml(doc.title)}</td>
-        <td>${escapeHtml(doc.issuedDate)}</td>
-        <td class="mono">${escapeHtml(doc.sha256.slice(0, 16))}...</td>
-        <td class="num">${doc.clauseCount}</td>
+        <td>${escapeHtml(doc.kind === 'baseline' ? 'Baseline RFP' : `Addendum ${escapeNum(doc.addendumSeq)}`)}</td>
+        <td>${escapeHtml(String(doc.reference ?? ''))}</td>
+        <td>${escapeHtml(String(doc.title ?? ''))}</td>
+        <td>${escapeHtml(String(doc.issuedDate ?? ''))}</td>
+        <td class="mono">${escapeHtml(String(doc.sha256 ?? '').slice(0, 16))}...</td>
+        <td class="num">${escapeNum(doc.clauseCount)}</td>
       </tr>`,
     )
     .join('\n');
 
+  const csvErrorBlock =
+    payload.csvErrors && payload.csvErrors.length > 0
+      ? `<section class="note"><h2>Schedule Validation Issues (${escapeNum(payload.csvErrors.length)})</h2><ul>${payload.csvErrors
+          .map(
+            (err) =>
+              `<li>Row ${escapeNum(err.row)} (${escapeHtml(String(err.column ?? ''))}): ${escapeHtml(String(err.message ?? ''))}</li>`,
+          )
+          .join('')}</ul></section>`
+      : '';
+
   const findingCards = payload.findings
     .map((f) => {
       const decision = payload.reviewDecisions[f.findingId];
+      const sevClass = safeSeverityClass(f.severity);
       const chainList =
         f.chain.length > 1
           ? `<ul class="chain">${f.chain
               .map(
                 (step) =>
-                  `<li><strong>Add. ${step.addendumSeq} (${escapeHtml(step.chainStatus.replace(/_/g, ' '))}):</strong> ${escapeHtml(step.oldValueLabel)} to ${escapeHtml(step.newValueLabel)} <span class="mono">[${escapeHtml(step.newSpan.documentId)} L${step.newSpan.startLine}-${step.newSpan.endLine}, ${step.newSpan.start}..${step.newSpan.end}]</span></li>`,
+                  `<li><strong>Add. ${escapeNum(step.addendumSeq)} (${escapeHtml(String(step.chainStatus ?? '').replace(/_/g, ' '))}):</strong> ${escapeHtml(String(step.oldValueLabel ?? ''))} to ${escapeHtml(String(step.newValueLabel ?? ''))} <span class="mono">[${escapeHtml(String(step.newSpan.documentId ?? ''))} L${escapeNum(step.newSpan.startLine)}-${escapeNum(step.newSpan.endLine)}, ${escapeNum(step.newSpan.start)}..${escapeNum(step.newSpan.end)}]</span></li>`,
               )
               .join('')}</ul>`
           : '';
       const reasons =
         f.reviewReasons.length > 0
-          ? `<p class="note"><strong>Review notes:</strong> ${f.reviewReasons.map(escapeHtml).join(' | ')}</p>`
+          ? `<p class="note"><strong>Review notes:</strong> ${f.reviewReasons.map((r) => escapeHtml(String(r ?? ''))).join(' | ')}</p>`
           : '';
       const decisionBlock = decision
-        ? `<p class="decision"><strong>Reviewer decision:</strong> ${escapeHtml(decision.status.replace(/_/g, ' '))}${decision.note ? ` (${escapeHtml(decision.note)})` : ''}</p>`
+        ? `<p class="decision"><strong>Reviewer decision:</strong> ${escapeHtml(String(decision.status ?? '').replace(/_/g, ' '))}${decision.note ? ` (${escapeHtml(String(decision.note))})` : ''}</p>`
         : '';
 
       return `<article class="finding">
         <div class="finding-head">
-          <span class="badge sev-${escapeHtml(f.severity)}">${escapeHtml(f.severity.toUpperCase())}</span>
-          <strong>${escapeHtml(f.clauseId)}</strong>
-          <span class="type">${escapeHtml(f.changeType.replace(/_/g, ' '))}</span>
-          <span class="status">${escapeHtml(f.status.replace(/_/g, ' '))}</span>
+          <span class="badge sev-${sevClass}">${escapeHtml(sevClass.toUpperCase())}</span>
+          <strong>${escapeHtml(String(f.clauseId ?? ''))}</strong>
+          <span class="type">${escapeHtml(String(f.changeType ?? '').replace(/_/g, ' '))}</span>
+          <span class="status">${escapeHtml(String(f.status ?? '').replace(/_/g, ' '))}</span>
         </div>
-        <p>${escapeHtml(f.summary)}</p>
+        <p>${escapeHtml(String(f.summary ?? ''))}</p>
         <div class="quotes">
           <div class="quote old">
-            <div class="qmeta">Baseline / Prior | ${escapeHtml(f.oldSpan.documentId)} L${f.oldSpan.startLine}-${f.oldSpan.endLine} | u:${f.oldSpan.start}..${f.oldSpan.end} | ${escapeHtml(f.oldSpan.sha256.slice(0, 12))}</div>
-            <div>${escapeHtml(f.oldSpan.quote || '(no prior clause)')}</div>
+            <div class="qmeta">Baseline / Prior | ${escapeHtml(String(f.oldSpan.documentId ?? ''))} L${escapeNum(f.oldSpan.startLine)}-${escapeNum(f.oldSpan.endLine)} | u:${escapeNum(f.oldSpan.start)}..${escapeNum(f.oldSpan.end)} | ${escapeHtml(String(f.oldSpan.sha256 ?? '').slice(0, 12))}</div>
+            <div>${escapeHtml(String(f.oldSpan.quote || '(no prior clause)'))}</div>
           </div>
           <div class="quote new">
-            <div class="qmeta">Effective | ${escapeHtml(f.newSpan.documentId)} L${f.newSpan.startLine}-${f.newSpan.endLine} | u:${f.newSpan.start}..${f.newSpan.end} | ${escapeHtml(f.newSpan.sha256.slice(0, 12))}</div>
-            <div>${escapeHtml(f.newSpan.quote)}</div>
+            <div class="qmeta">Effective | ${escapeHtml(String(f.newSpan.documentId ?? ''))} L${escapeNum(f.newSpan.startLine)}-${escapeNum(f.newSpan.endLine)} | u:${escapeNum(f.newSpan.start)}..${escapeNum(f.newSpan.end)} | ${escapeHtml(String(f.newSpan.sha256 ?? '').slice(0, 12))}</div>
+            <div>${escapeHtml(String(f.newSpan.quote ?? ''))}</div>
           </div>
         </div>
         ${chainList}
-        <p class="links"><strong>Linked BoQ lines:</strong> ${escapeHtml(f.linkedLineIds.join(', ') || 'None mapped')}</p>
+        <p class="links"><strong>Linked BoQ lines:</strong> ${escapeHtml(f.linkedLineIds.map((id) => String(id ?? '')).join(', ') || 'None mapped')}</p>
         ${reasons}
         ${decisionBlock}
       </article>`;
@@ -210,8 +235,8 @@ export function renderBidRevisionBriefHtml(payload: BidRevisionBriefPayload): st
   const lineRows = payload.lines
     .map(
       (line) => `<tr class="${line.affected ? 'affected' : ''}">
-        <td class="mono">${escapeHtml(line.lineId)}</td>
-        <td>${escapeHtml(line.description)}${line.unitFlipped ? `<div class="unit-flag">Unit flip: ${escapeHtml(line.baselineUnit)} to ${escapeHtml(line.revisedUnit)} (${line.appliedMultiplier}x)</div>` : ''}</td>
+        <td class="mono">${escapeHtml(String(line.lineId ?? ''))}</td>
+        <td>${escapeHtml(String(line.description ?? ''))}${line.unitFlipped ? `<div class="unit-flag">Unit flip: ${escapeHtml(String(line.baselineUnit ?? ''))} to ${escapeHtml(String(line.revisedUnit ?? ''))} (${escapeNum(line.appliedMultiplier)}x)</div>` : ''}</td>
         <td class="num">${escapeHtml(formatQtyMilli(line.baselineQtyMilli))} to ${escapeHtml(formatQtyMilli(line.revisedQtyMilli))}</td>
         <td class="num">${escapeHtml(formatCents(line.baselineCostCents, c))}</td>
         <td class="num">${escapeHtml(formatCents(line.revisedCostCents, c))}</td>
@@ -230,9 +255,9 @@ export function renderBidRevisionBriefHtml(payload: BidRevisionBriefPayload): st
         ? `<a href="${escapeHtml(safeUrl)}" rel="noopener noreferrer">${escapeHtml(safeUrl)}</a>`
         : 'Not retrieved';
       return `<tr>
-        <td class="mono">${escapeHtml(std.code)}</td>
-        <td>${escapeHtml(std.status)}</td>
-        <td>${escapeHtml(std.snippet)}</td>
+        <td class="mono">${escapeHtml(String(std.code ?? ''))}</td>
+        <td>${escapeHtml(String(std.status ?? ''))}</td>
+        <td>${escapeHtml(String(std.snippet ?? ''))}</td>
         <td>${urlCell}</td>
       </tr>`;
     })
@@ -301,8 +326,10 @@ export function renderBidRevisionBriefHtml(payload: BidRevisionBriefPayload): st
     <div class="kpi"><div class="kpi-label">Net Cost Delta</div><div class="kpi-value ${payload.summary.costDeltaCents > 0 ? 'neg' : 'pos'}">${escapeHtml(payload.summary.formatted.costDelta)}</div></div>
     <div class="kpi"><div class="kpi-label">Margin Drift (Unrepriced)</div><div class="kpi-value ${payload.summary.marginDriftBps < 0 ? 'neg' : 'pos'}">${escapeHtml(payload.summary.formatted.marginDrift)}</div></div>
     <div class="kpi"><div class="kpi-label">Target Margin Bid (${escapeHtml(payload.summary.formatted.targetMargin)})</div><div class="kpi-value">${escapeHtml(payload.summary.formatted.targetMarginBidExTax)}</div></div>
-    <div class="kpi"><div class="kpi-label">Citation Span Gate</div><div class="kpi-value">${payload.spanValidation.validSpans}/${payload.spanValidation.totalSpans} exact</div></div>
+    <div class="kpi"><div class="kpi-label">Citation Span Gate</div><div class="kpi-value">${escapeNum(payload.spanValidation.validSpans)}/${escapeNum(payload.spanValidation.totalSpans)} exact</div></div>
   </section>
+
+  ${csvErrorBlock}
 
   <h2>Source Document Digests</h2>
   <table>

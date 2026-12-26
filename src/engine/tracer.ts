@@ -1,4 +1,4 @@
-import { parseBoqCsv } from './csv.ts';
+import { parseBoqSchedule } from './import.ts';
 import { classifyClauseChange, diffTokens, extractStandards, normalizeNewlines } from './diff.ts';
 import {
   applyBpsCents,
@@ -39,6 +39,37 @@ function maxSeverity(a: SeverityLevel | null, b: SeverityLevel): SeverityLevel {
   return SEVERITY_RANK[b] > SEVERITY_RANK[a] ? b : a;
 }
 
+const KEYWORD_STOPWORDS = new Set([
+  'the', 'and', 'for', 'are', 'was', 'not', 'but', 'can', 'may', 'per', 'all', 'any',
+  'our', 'out', 'who', 'has', 'had', 'its', 'via', 'use', 'new', 'old', 'box', 'lot',
+  'set', 'las', 'los', 'una', 'uno', 'con', 'por', 'del', 'que', 'sin', 'sus', 'mas',
+  'muy', 'son', 'ser', 'hay', 'ver', 'nos', 'les', 'era', 'fue', 'eso', 'esa', 'ese',
+  'dos', 'ano', 'that', 'this', 'with', 'from', 'will', 'shall', 'must', 'have', 'been',
+  'were', 'when', 'where', 'only', 'each', 'both', 'into', 'than', 'then', 'they',
+  'their', 'terms', 'price', 'priced', 'unit', 'units', 'supply', 'furnish', 'provide',
+  'include', 'including', 'quantity', 'mandatory', 'optional', 'required', 'fixed',
+  'within', 'days', 'months', 'weeks', 'para', 'como', 'esta', 'este', 'estas',
+  'estos', 'sobre', 'entre', 'desde', 'hasta', 'donde', 'cuando', 'debe', 'sera',
+  'seran', 'puede', 'pueden', 'precio', 'unidad', 'unidades', 'cantidad', 'suministro',
+  'suministrar', 'incluir', 'incluido', 'incluida', 'obligatorio', 'obligatoria',
+  'opcional', 'fijo', 'fija', 'dias', 'meses', 'semanas', 'plazo', 'segun', 'parte',
+  'todos', 'todas',
+]);
+
+function foldForMatch(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+}
+
+function significantTokens(text: string): Set<string> {
+  const tokens = foldForMatch(text)
+    .split(/[^a-z0-9]+/)
+    .filter((tok) => tok.length >= 3 && !KEYWORD_STOPWORDS.has(tok));
+  return new Set(tokens);
+}
+
 function matchBoqLines(
   clauseId: string,
   targetClauseId: string,
@@ -62,8 +93,8 @@ function matchBoqLines(
     const shipping = boqLines.filter(
       (line) =>
         line.shippingFlag ||
-        /\b(freight|shipping|delivery|logistics|transport|crane)\b/i.test(
-          `${line.category} ${line.description}`,
+        /\b(freight|shipping|delivery|logistics|transport|crane|transporte|flete|entrega|logistica|grua|descarga|portes|almacen)\b/i.test(
+          foldForMatch(`${line.category} ${line.description}`),
         ),
     );
     if (shipping.length > 0) {
@@ -71,15 +102,87 @@ function matchBoqLines(
     }
   }
 
-  const lower = clauseText.toLowerCase();
-  const keywordHits = boqLines.filter((line) => {
-    const tokens = line.description
-      .toLowerCase()
-      .split(/[^a-z0-9]+/)
-      .filter((tok) => tok.length >= 5);
-    return tokens.some((tok) => lower.includes(tok));
-  });
-  return keywordHits.slice(0, 2).map((line) => line.lineId);
+  const clauseTokens = significantTokens(clauseText);
+  if (clauseTokens.size === 0) {
+    return [];
+  }
+  const scored = boqLines
+    .map((line) => {
+      const lineTokens = significantTokens(`${line.category} ${line.description}`);
+      let hits = 0;
+      for (const tok of lineTokens) {
+        if (clauseTokens.has(tok)) {
+          hits += 1;
+        }
+      }
+      return { lineId: line.lineId, hits };
+    })
+    .filter((item) => item.hits > 0)
+    .sort((a, b) => b.hits - a.hits);
+
+  if (scored.length === 0) {
+    return [];
+  }
+  const bestHits = scored[0]!.hits;
+  return scored
+    .filter((item) => item.hits === bestHits)
+    .slice(0, 2)
+    .map((item) => item.lineId);
+}
+
+const INCOTERM_FREIGHT_RE =
+  /\b(?:dap|ddp|cif|exw|fob|delivery|entrega|freight|shipping|portes|transporte)\b/i;
+const INCOTERM_CODE_RE = /\b(?:dap|ddp|cif|exw|fob)\b/i;
+
+function lexicalTokensForAlignment(text: string): Set<string> {
+  const result = new Set<string>();
+  for (const tok of significantTokens(text)) {
+    if (!/^\d+$/.test(tok)) {
+      result.add(tok);
+    }
+  }
+  return result;
+}
+
+function scoreUnstructuredPair(addClause: ParsedClause, candidate: ParsedClause): number | null {
+  if (normalizeNewlines(candidate.text).trim() === normalizeNewlines(addClause.text).trim()) {
+    return 1;
+  }
+  const addTokens = lexicalTokensForAlignment(addClause.text);
+  const candTokens = lexicalTokensForAlignment(candidate.text);
+  const union = new Set([...addTokens, ...candTokens]);
+  if (union.size === 0) {
+    return null;
+  }
+  let shared = 0;
+  for (const tok of addTokens) {
+    if (candTokens.has(tok)) {
+      shared += 1;
+    }
+  }
+  if (shared === 0) {
+    return null;
+  }
+  const jaccard = shared / union.size;
+  const addSection = foldForMatch(addClause.section);
+  const sameNamedSection = addSection !== 'general terms' && addSection === foldForMatch(candidate.section);
+  const bothFreightIncoterms =
+    sameNamedSection &&
+    INCOTERM_CODE_RE.test(addClause.text) &&
+    INCOTERM_CODE_RE.test(candidate.text) &&
+    INCOTERM_FREIGHT_RE.test(addClause.text) &&
+    INCOTERM_FREIGHT_RE.test(candidate.text);
+
+  if (shared >= 2 && jaccard >= 0.28) {
+    return Math.min(0.99, jaccard + (sameNamedSection ? 0.05 : 0));
+  }
+  if (shared === 1 && jaccard >= 0.5) {
+    return Math.min(0.99, jaccard + (sameNamedSection ? 0.05 : 0));
+  }
+  if (bothFreightIncoterms && shared >= 1) {
+    return Math.min(0.99, 0.32 + jaccard * 0.5);
+  }
+  return null;
 }
 
 function defaultIntegrationReport(): IntegrationReport {
@@ -132,7 +235,12 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
     }
   }
 
-  const { lines: boqLines, errors: csvErrors } = parseBoqCsv(request.boqCsv);
+  const { lines: boqLines, errors: csvErrors } = parseBoqSchedule(request.boqCsv);
+
+  const unstructuredPool: Array<{ targetId: string; clause: ParsedClause }> = baselineIndexed.clauses
+    .filter((c) => Boolean(c.isUnstructured))
+    .map((c) => ({ targetId: c.clauseId, clause: c }));
+  const alignmentScores = new Map<string, number>();
 
   // Track ordered clause mutations by targetClauseId to preserve chained overrides without double counting.
   const chainMap = new Map<
@@ -148,8 +256,102 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
   >();
 
   for (const doc of addendaIndexed) {
-    for (const clause of doc.clauses) {
-      const targetId = clause.targetClauseId;
+    const matchedThisDoc = new Set<string>();
+    const assignedTargets = new Map<number, { targetId: string; score: number }>();
+    const unstructIndices: number[] = [];
+
+    for (let idx = 0; idx < doc.clauses.length; idx += 1) {
+      if (doc.clauses[idx]!.isUnstructured) {
+        unstructIndices.push(idx);
+      }
+    }
+
+    // Pass 1: exact text matches first so edited paragraphs never claim an unchanged copy.
+    for (const idx of unstructIndices) {
+      const addClause = doc.clauses[idx]!;
+      const normAdd = normalizeNewlines(addClause.text).trim();
+      const addSection = foldForMatch(addClause.section);
+      let exactPick: { targetId: string; sameSection: boolean } | null = null;
+      for (const cand of unstructuredPool) {
+        if (matchedThisDoc.has(cand.targetId)) {
+          continue;
+        }
+        if (normalizeNewlines(cand.clause.text).trim() === normAdd) {
+          const sameSection = addSection !== 'general terms' && addSection === foldForMatch(cand.clause.section);
+          if (!exactPick || (sameSection && !exactPick.sameSection)) {
+            exactPick = { targetId: cand.targetId, sameSection };
+            if (sameSection) {
+              break;
+            }
+          }
+        }
+      }
+      if (exactPick) {
+        matchedThisDoc.add(exactPick.targetId);
+        assignedTargets.set(idx, { targetId: exactPick.targetId, score: 1 });
+      }
+    }
+
+    // Pass 2: global-best fuzzy assignment across remaining unmatched clauses and pool candidates.
+    const scoredPairs: Array<{ idx: number; targetId: string; score: number; sameSection: boolean; candStart: number; addStart: number }> = [];
+    for (const idx of unstructIndices) {
+      if (assignedTargets.has(idx)) {
+        continue;
+      }
+      const addClause = doc.clauses[idx]!;
+      const addSection = foldForMatch(addClause.section);
+      for (const cand of unstructuredPool) {
+        if (matchedThisDoc.has(cand.targetId)) {
+          continue;
+        }
+        const score = scoreUnstructuredPair(addClause, cand.clause);
+        if (score !== null) {
+          const sameSection = addSection !== 'general terms' && addSection === foldForMatch(cand.clause.section);
+          scoredPairs.push({
+            idx,
+            targetId: cand.targetId,
+            score,
+            sameSection,
+            candStart: cand.clause.span.start,
+            addStart: addClause.span.start,
+          });
+        }
+      }
+    }
+    scoredPairs.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.sameSection !== b.sameSection) return a.sameSection ? -1 : 1;
+      if (a.candStart !== b.candStart) return a.candStart - b.candStart;
+      return a.addStart - b.addStart;
+    });
+    for (const pair of scoredPairs) {
+      if (assignedTargets.has(pair.idx) || matchedThisDoc.has(pair.targetId)) {
+        continue;
+      }
+      matchedThisDoc.add(pair.targetId);
+      assignedTargets.set(pair.idx, { targetId: pair.targetId, score: pair.score });
+    }
+
+    const poolById = new Map(unstructuredPool.map((item) => [item.targetId, item]));
+    for (let idx = 0; idx < doc.clauses.length; idx += 1) {
+      const clause = doc.clauses[idx]!;
+      let targetId = clause.targetClauseId;
+      if (clause.isUnstructured) {
+        const assigned = assignedTargets.get(idx);
+        if (assigned) {
+          targetId = assigned.targetId;
+          alignmentScores.set(targetId, assigned.score);
+          const poolEntry = poolById.get(targetId);
+          if (poolEntry) {
+            poolEntry.clause = clause;
+          }
+        } else {
+          // Track newly introduced unstructured clause so later addenda can chain amendments onto it.
+          const newEntry = { targetId, clause };
+          unstructuredPool.push(newEntry);
+          poolById.set(targetId, newEntry);
+        }
+      }
       let entry = chainMap.get(targetId);
       if (!entry) {
         entry = {
@@ -260,9 +462,11 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
     const effectiveOldText = baseClause?.text ?? effectiveStepEntry.priorClause?.text ?? '';
     const effectiveNewText = effectiveStepEntry.clause.text;
     const isUnstructured = Boolean(effectiveStepEntry.clause.isUnstructured);
+    const isMatchedUnstructured = isUnstructured && Boolean(baseClause?.isUnstructured);
+    const alignmentScore = isMatchedUnstructured ? (alignmentScores.get(targetClauseId) ?? 0) : null;
     const normalizedOld = normalizeNewlines(effectiveOldText).trim();
     const normalizedNew = normalizeNewlines(effectiveNewText).trim();
-    const isExactMatch = !isUnstructured && normalizedOld === normalizedNew;
+    const isExactMatch = (!isUnstructured || isMatchedUnstructured) && normalizedOld === normalizedNew;
 
     if (isExactMatch && totalSteps === 1) {
       continue;
@@ -288,24 +492,32 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
           summary: 'Effective addendum reverts this clause back to baseline wording; net cost impact is zero.',
           reviewReasons: [] as string[],
         }
-      : isUnstructured
+      : isMatchedUnstructured
         ? {
             ...rawClassification,
-            severity:
-              rawClassification.severity === 'low' ? ('medium' as const) : rawClassification.severity,
-            multiplierFactor: null,
-            proposedQtyMilli: null,
-            proposedFlatFeeCents: null,
-            proposedUnitLabel: null,
-            oldValueLabel: 'No linked baseline clause',
-            newValueLabel: 'Unbracketed addendum text',
-            summary: `Unbracketed addendum paragraph (${effectiveStepEntry.clause.clauseId}) requires manual review: ${normalizedNew.slice(0, 140)}${normalizedNew.length > 140 ? '...' : ''}`,
             reviewReasons: [
-              'Unbracketed free-text addendum paragraph lacks a structured clause reference; review manually for scope, specification, or cost impact.',
+              `Aligned unbracketed plain-text paragraph to ${baseClause!.clauseId} by lexical overlap (${Math.round((alignmentScore ?? 0) * 100)}%); confirm clause mapping and cost impact before finalizing.`,
               ...rawClassification.reviewReasons,
             ],
           }
-        : rawClassification;
+        : isUnstructured
+          ? {
+              ...rawClassification,
+              severity:
+                rawClassification.severity === 'low' ? ('medium' as const) : rawClassification.severity,
+              multiplierFactor: null,
+              proposedQtyMilli: null,
+              proposedFlatFeeCents: null,
+              proposedUnitLabel: null,
+              oldValueLabel: 'No linked baseline clause',
+              newValueLabel: 'Unbracketed addendum text',
+              summary: `Unbracketed addendum paragraph (${effectiveStepEntry.clause.clauseId}) requires manual review: ${normalizedNew.slice(0, 140)}${normalizedNew.length > 140 ? '...' : ''}`,
+              reviewReasons: [
+                'Unbracketed free-text addendum paragraph lacks a structured clause reference; review manually for scope, specification, or cost impact.',
+                ...rawClassification.reviewReasons,
+              ],
+            }
+          : rawClassification;
     const hasChainedOverride = totalSteps > 1;
     const revertedSeqs = [
       ...new Set(

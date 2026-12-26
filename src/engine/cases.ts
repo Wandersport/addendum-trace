@@ -315,6 +315,112 @@ HOSP-401,Logistics,C-4.1,"Sterile conditioned delivery and handling",lot,1,3200.
       },
     ],
   },
+  {
+    id: 'es-municipal-energy-retrofit',
+    shortLabel: 'ES/EN Licitación',
+    title: 'Licitación Pública: Rehabilitación Energética Municipal / Municipal Energy Retrofit',
+    buyer: 'Ayuntamiento de Alborada del Mar (Ficticio / Fictional)',
+    jurisdiction: 'EU',
+    referenceCode: 'LIC-ALB-2027-0284-ES',
+    currency: 'EUR',
+    submissionWindow: 'Cierre / Closes 2027-03-18 13:00 CET',
+    scenarioSummary:
+      'Bilingual Spanish/English municipal energy-retrofit tender (Licitación Pública) using semicolon-delimited Spanish CSV decimals and EUR formatting. Includes a 10x LED luminaire box unit flip (por unidad to por caja de 10 unidades), a chained Addendum 2 partial revert on hybrid heat-pump units (8 to 12 to 10), an ISO 50001 negated mandate with €4.800,00 fee, EN 12464-1 / UNE-EN 13201-2 standard updates, bond increase (5% to 10%), accelerated 14-week schedule, and a crane/night-delivery freight footnote.',
+    baseline: {
+      id: 'base-es-municipal',
+      kind: 'baseline',
+      addendumSeq: 0,
+      title: 'Pliego Base / Base RFP: Eficiencia Energética Edificios y Alumbrado',
+      reference: 'PLIEGO-ALB-2027-00',
+      issuedDate: '2027-01-20',
+      text: `# Licitación Pública: Rehabilitación Energética Municipal (LIC-ALB-2027-0284-ES)
+
+## Sección 1: Alumbrado LED y Aerotermia / LED Lighting & Heat Pumps
+[C-1.1] Luminarias LED viales 90W IP66 (roadway LED luminaires): cantidad 180, precio por unidad para sustitución en viales urbanos del distrito norte.
+[C-1.2] Unidades aerotérmicas híbridas 45kW (hybrid heat-pump units): suministro de cantidad 8 unidades con colectores hidráulicos y válvula de equilibrado.
+
+## Sección 2: Auditoría Energética y Normativa / Audit & Standards
+[C-2.1] La certificación y auditoría energética externa ISO 50001 es opcional para pymes licitadoras del presente contrato.
+[C-2.2] Los estudios lumínicos y ensayos cumplirán con EN 12464-1:2011 para interiores y UNE-EN 13201-2:2016 para alumbrado exterior.
+
+## Sección 3: Garantías y Plazos / Performance Security & Schedule
+[C-3.1] La fianza de ejecución del contrato será del 5% del importe adjudicado sin IVA, con garantía de equipos de 24 meses.
+[C-3.2] El plazo de puesta en marcha e integración BMS será de 20 semanas desde el acta de replanteo.
+
+## Sección 4: Logística Municipal / Delivery Footnotes
+[FN-1] (nota al pie ref: C-4.1) Condiciones de entrega DAP Almacén Municipal Alborada; la descarga interior corresponde a la brigada municipal.`,
+    },
+    addenda: [
+      {
+        id: 'add1-es-municipal',
+        kind: 'addendum',
+        addendumSeq: 1,
+        title: 'Adenda 1 / Addendum 1: Enmiendas Técnicas y Logísticas',
+        reference: 'ADENDA-ALB-2027-01',
+        issuedDate: '2027-02-08',
+        text: `# Adenda Oficial 1 / Official Addendum 1 (ADENDA-ALB-2027-01)
+
+## Sección 1: Alumbrado LED y Aerotermia / LED Lighting & Heat Pumps
+[C-1.1] (modifica C-1.1) Luminarias LED viales 90W IP66 (roadway LED luminaires): cantidad 180, precio por caja de 10 unidades para sustitución en viales urbanos del distrito norte. Confirmar embalaje antes del envío.
+[C-1.2] (modifica C-1.2) Unidades aerotérmicas híbridas 45kW (hybrid heat-pump units): suministro de cantidad 12 unidades con colectores hidráulicos y válvula de equilibrado.
+
+## Sección 2: Auditoría Energética y Normativa / Audit & Standards
+[C-2.1] (modifica C-2.1) La certificación y auditoría energética externa ISO 50001 es obligatoria en un plazo de 21 días naturales tras la adjudicación; incluir cuota fija de 4.800,00 €.
+[C-2.2] (modifica C-2.2) Los estudios lumínicos y ensayos cumplirán con EN 12464-1:2021 para interiores y UNE-EN 13201-2:2016 para alumbrado exterior.
+
+## Sección 3: Garantías y Plazos / Performance Security & Schedule
+[C-3.1] (modifica C-3.1) La fianza de ejecución del contrato será del 10% del importe adjudicado sin IVA, con garantía de equipos de 60 meses.
+[C-3.2] (modifica C-3.2) El plazo de puesta en marcha e integración BMS será de 14 semanas desde el acta de replanteo.
+
+## Sección 4: Logística Municipal / Delivery Footnotes
+[FN-1] (nota al pie ref: C-4.1) Condiciones de entrega DDP Entrega en Obra con descarga con grúa y entrega nocturna a cargo del contratista según indicaciones de la dirección facultativa.`,
+      },
+      {
+        id: 'add2-es-municipal',
+        kind: 'addendum',
+        addendumSeq: 2,
+        title: 'Adenda 2 / Addendum 2: Reversión Parcial en Aerotermia',
+        reference: 'ADENDA-ALB-2027-02',
+        issuedDate: '2027-02-22',
+        text: `# Adenda Oficial 2 / Official Addendum 2 (ADENDA-ALB-2027-02)
+
+## Sección 1: Alumbrado LED y Aerotermia / LED Lighting & Heat Pumps
+[C-1.2] (revierte parcialmente Adenda 1 en C-1.2 respecto a cantidad) Unidades aerotérmicas híbridas 45kW (hybrid heat-pump units): suministro de cantidad 10 unidades con colectores hidráulicos y válvula de equilibrado. La fianza del 10% de C-3.1 sigue vigente.`,
+      },
+    ],
+    boqCsv: `line_id;categoria;clausula;descripcion;unidad;cantidad;coste_unitario;precio_unitario;iva;transporte;notas
+LIC-101;Alumbrado;C-1.1;"Luminaria LED vial 90W IP66";unidad;180;185,00;245,00;21;false;"Base por unidad; giro 10x a caja en Adenda 1"
+LIC-102;Aerotermia;C-1.2;"Unidad aerotérmica híbrida 45kW";unidad;8;11.200,00;14.500,00;21;false;"Cadena Adenda 1 (12) y Adenda 2 (10)"
+LIC-201;Cumplimiento;C-2.1;"Auditoría energética externa ISO 50001";lote;1;0,00;0,00;21;false;"Opcional en pliego base; 4.800,00 € en Adenda 1"
+LIC-202;Ensayos;C-2.2;"Estudio lumínico EN 12464-1 / UNE-EN 13201-2";lote;1;3.400,00;4.500,00;21;false;"Revisión normativa pendiente"
+LIC-301;Garantías;C-3.1;"Aval bancario y garantía ampliada";lote;1;2.150,00;2.800,00;0;false;"Fianza del 5% al 10% y 60 meses"
+LIC-302;Plazos;C-3.2;"Puesta en marcha e integración BMS";lote;1;5.800,00;7.600,00;21;false;"Reducción de plazo de 20 a 14 semanas"
+LIC-401;Logística;C-4.1;"Transporte, grúa y descarga municipal";lote;1;4.600,00;5.900,00;21;true;"Nota al pie con entrega nocturna y grúa"`,
+    offlineStandardFixtures: [
+      {
+        code: 'EN 12464-1:2021',
+        status: 'offline_sample_fixture',
+        title: 'Synthetic offline fixture: Light and lighting of indoor work places (2021 edition)',
+        url: 'https://example.invalid/standards/en-12464-1-2021',
+        fetchedAt: '2027-02-22T10:00:00Z',
+        snippet: 'Offline test fixture only: 2021 edition updates illuminance tables, glare limits, and visual task maintenance factor guidance.',
+        snippetSha256: '00000000000000000000000000000000000000000000000000000000fixture6',
+        clauseIds: ['C-2.2'],
+        provider: 'fixture',
+      },
+      {
+        code: 'UNE-EN 13201-2:2016',
+        status: 'offline_sample_fixture',
+        title: 'Synthetic offline fixture: Road lighting performance requirements (Spanish adoption)',
+        url: 'https://example.invalid/standards/une-en-13201-2-2016',
+        fetchedAt: '2027-02-22T10:00:00Z',
+        snippet: 'Offline test fixture only: Specifies M/C/P roadway lighting classes and uniformity metrics referenced in Spanish municipal tenders.',
+        snippetSha256: '00000000000000000000000000000000000000000000000000000000fixture7',
+        clauseIds: ['C-2.2'],
+        provider: 'fixture',
+      },
+    ],
+  },
 ];
 
 export function getCaseById(caseId: string): TenderCaseDefinition {

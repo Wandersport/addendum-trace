@@ -28,6 +28,47 @@ export interface IndexedDocument {
   clauses: ParsedClause[];
 }
 
+function stripBomPrefix(text: string): string {
+  return text.startsWith('\uFEFF') ? text.slice(1) : text;
+}
+
+function isPlainTextHeading(trimmed: string): string | null {
+  const mdMatch = /^#{1,3}\s+(.+)$/.exec(trimmed);
+  if (mdMatch) {
+    return mdMatch[1]!.trim();
+  }
+  if (trimmed.length > 96 || /[.!?;,]$/.test(trimmed) || /[.!?]\s+\S/.test(trimmed) || /[€$;,]/.test(trimmed)) {
+    return null;
+  }
+  const keywordHeading =
+    /^(section|secci[oó]n|chapter|cap[ií]tulo|article|art[ií]culo|annex|anexo|appendix|ap[eé]ndice|part|parte|clause|cl[aá]usula|schedule|lote|lot)\s+[0-9IVXLC]+(?:\.[0-9]+)*\s*(?:[:.\-]\s*(.*))?$/i.exec(
+      trimmed,
+    );
+  if (!keywordHeading) {
+    return null;
+  }
+  const headingKind = (keywordHeading[1] ?? '').toLowerCase();
+  const suffix = (keywordHeading[2] ?? '').trim();
+  if (
+    suffix &&
+    /\b(?:shall|must|is|are|was|were|priced|mandatory|optional|waived|required|ser[aá]|ser[aá]n|deber[aá]|es|son|precio|cantidad\s+\d|quantity\s+\d|obligatori[oa]|opcional|exent[oa]|DAP|DDP|FOB|CIF|EXW|per\s+\d+|por\s+(?:caja|pal[eé]|bobina|rollo|unidad|lote))\b|\b\d+\s*(?:%|months|meses|weeks|semanas|days|d[ií]as|units|unidades)\b/i.test(
+      suffix,
+    )
+  ) {
+    return null;
+  }
+  if (
+    suffix &&
+    /^(?:clause|cl[aá]usula|article|art[ií]culo|lote|lot)$/.test(headingKind) &&
+    /(?:\b(?:supply|install|furnish|provide|deliver|include|suministro|suministrar|instalaci[oó]n|instalar|entrega|entregar|incluir|cuota|tarifa|fee|fianza|auditor[ií]a)\b|\b\d+\s+\p{L})/iu.test(
+      suffix,
+    )
+  ) {
+    return null;
+  }
+  return trimmed;
+}
+
 function parseDirective(headerText: string, fallbackId: string, docKind: 'baseline' | 'addendum'): {
   targetClauseId: string;
   action: ParsedClause['action'];
@@ -36,8 +77,8 @@ function parseDirective(headerText: string, fallbackId: string, docKind: 'baseli
 } {
   if (docKind === 'baseline') {
     const baseRefMatch =
-      /footnote\s+ref\s*:\s*([A-Z]+-\d+(?:\.\d+)?)/i.exec(headerText) ??
-      /\bref\s*:\s*([A-Z]+-\d+(?:\.\d+)?)/i.exec(headerText);
+      /(?:footnote|nota(?:\s+al\s+pie)?)\s+ref\s*:\s*([A-Z]+-\d+(?:\.\d+)*)/i.exec(headerText) ??
+      /\bref\s*:\s*([A-Z]+-\d+(?:\.\d+)*)/i.exec(headerText);
     return {
       targetClauseId: baseRefMatch?.[1] ?? fallbackId,
       action: 'baseline',
@@ -46,7 +87,10 @@ function parseDirective(headerText: string, fallbackId: string, docKind: 'baseli
     };
   }
 
-  const partialRevertMatch = /partially\s+reverts?\s+Addendum\s+(\d+)(?:\s+on\s+([A-Z]+-\d+(?:\.\d+)?))?(?:\s+regarding\s+([^;)]+))?/i.exec(headerText);
+  const partialRevertMatch =
+    /(?:partially\s+reverts?\s+Addendum|revierte\s+parcialmente\s+(?:la\s+)?Adenda|anula\s+parcialmente\s+(?:la\s+)?Adenda)\s+(\d+)(?:\s+(?:on|en)\s+([A-Z]+-\d+(?:\.\d+)*))?(?:\s+(?:regarding|respecto\s+a|sobre)\s+([^;)]+))?/i.exec(
+      headerText,
+    );
   if (partialRevertMatch) {
     return {
       targetClauseId: partialRevertMatch[2] ?? fallbackId,
@@ -56,7 +100,10 @@ function parseDirective(headerText: string, fallbackId: string, docKind: 'baseli
     };
   }
 
-  const revertMatch = /reverts?\s+Addendum\s+(\d+)(?:\s+on\s+([A-Z]+-\d+(?:\.\d+)?))?/i.exec(headerText);
+  const revertMatch =
+    /(?:reverts?\s+Addendum|revierte\s+(?:la\s+)?Adenda|deja\s+sin\s+efecto\s+(?:la\s+)?Adenda)\s+(\d+)(?:\s+(?:on|en)\s+([A-Z]+-\d+(?:\.\d+)*))?/i.exec(
+      headerText,
+    );
   if (revertMatch) {
     return {
       targetClauseId: revertMatch[2] ?? fallbackId,
@@ -66,7 +113,10 @@ function parseDirective(headerText: string, fallbackId: string, docKind: 'baseli
     };
   }
 
-  const overrideMatch = /(?:supersedes|overrides)\s+Addendum\s+(\d+)(?:\s+on\s+([A-Z]+-\d+(?:\.\d+)?))?/i.exec(headerText);
+  const overrideMatch =
+    /(?:supersedes|overrides|sustituye\s+a|prevalece\s+sobre|invalida)\s+(?:(?:la\s+)?(?:Addendum|Adenda))\s+(\d+)(?:\s+(?:on|en)\s+([A-Z]+-\d+(?:\.\d+)*))?/i.exec(
+      headerText,
+    );
   if (overrideMatch) {
     return {
       targetClauseId: overrideMatch[2] ?? fallbackId,
@@ -76,7 +126,10 @@ function parseDirective(headerText: string, fallbackId: string, docKind: 'baseli
     };
   }
 
-  const refMatch = /(?:amends|ref|replaces)\s*:\s*([A-Z]+-\d+(?:\.\d+)?)|(?:amends|replaces)\s+([A-Z]+-\d+(?:\.\d+)?)/i.exec(headerText);
+  const refMatch =
+    /(?:amends|enmienda|modifica|modifies|ref|replaces|reemplaza|sustituye)\s*:\s*([A-Z]+-\d+(?:\.\d+)*)|(?:amends|enmienda|modifica|modifies|replaces|reemplaza|sustituye)\s+([A-Z]+-\d+(?:\.\d+)*)/i.exec(
+      headerText,
+    );
   if (refMatch) {
     return {
       targetClauseId: refMatch[1] ?? refMatch[2] ?? fallbackId,
@@ -86,7 +139,7 @@ function parseDirective(headerText: string, fallbackId: string, docKind: 'baseli
     };
   }
 
-  if (/new\s+clause/i.test(headerText)) {
+  if (/(?:new\s+clause|nueva\s+cl[aá]usula|cl[aá]usula\s+nueva)/i.test(headerText)) {
     return {
       targetClauseId: fallbackId,
       action: 'add',
@@ -135,32 +188,38 @@ export function indexDocument(doc: TenderDocumentInput): IndexedDocument {
 
   while (idx < lines.length) {
     const line = lines[idx]!;
-    const trimmed = line.text.trim();
+    const bomOffset = idx === 0 && line.text.startsWith('\uFEFF') ? 1 : 0;
+    const lineNoBom = bomOffset > 0 ? stripBomPrefix(line.text) : line.text;
+    const trimmed = lineNoBom.trim();
 
     if (!trimmed) {
       idx += 1;
       continue;
     }
 
-    const headingMatch = /^#{1,3}\s+(.+)$/.exec(trimmed);
-    if (headingMatch) {
-      currentSection = headingMatch[1]!.trim();
+    const headingTitle = isPlainTextHeading(trimmed);
+    if (headingTitle !== null) {
+      currentSection = headingTitle;
       idx += 1;
       continue;
     }
 
-    const clauseMatch = /^\[([A-Z]+-\d+(?:\.\d+)?)\]\s*(?:\(([^)]*)\)\s*)?(.*)$/.exec(trimmed);
+    const clauseMatch = /^\[([A-Z]+-\d+(?:\.\d+)*)\]\s*(?:\(([^)]*)\)\s*)?(.*)$/.exec(trimmed);
     if (clauseMatch) {
       const clauseId = clauseMatch[1]!;
       const directiveText = clauseMatch[2] ?? '';
-      const firstLineLeadingTrim = line.text.length - line.text.trimStart().length;
-      const bodyStartUtf16 = line.startUtf16 + firstLineLeadingTrim;
+      const firstLineLeadingTrim = lineNoBom.length - lineNoBom.trimStart().length;
+      const bodyStartUtf16 = line.startUtf16 + bomOffset + firstLineLeadingTrim;
 
       let endIdx = idx;
       while (endIdx + 1 < lines.length) {
         const peek = lines[endIdx + 1]!;
         const peekTrimmed = peek.text.trim();
-        if (!peekTrimmed || /^#{1,3}\s+/.test(peekTrimmed) || /^\[[A-Z]+-\d+(?:\.\d+)?\]/.test(peekTrimmed)) {
+        if (
+          !peekTrimmed ||
+          isPlainTextHeading(peekTrimmed) !== null ||
+          /^\[[A-Z]+-\d+(?:\.\d+)*\]/.test(peekTrimmed)
+        ) {
           break;
         }
         endIdx += 1;
@@ -172,10 +231,10 @@ export function indexDocument(doc: TenderDocumentInput): IndexedDocument {
       const start = utf16IndexToCodePointOffset(raw, bodyStartUtf16);
       const end = utf16IndexToCodePointOffset(raw, bodyEndUtf16);
       const { startLine, endLine } = lineRangeForUtf16Span(raw, bodyStartUtf16, bodyEndUtf16);
-      const isFootnote = /^FN-/i.test(clauseId) || /footnote/i.test(directiveText);
+      const isFootnote = /^FN-/i.test(clauseId) || /(?:footnote|nota(?:\s+al\s+pie)?)/i.test(directiveText);
       const directive = parseDirective(directiveText, clauseId, doc.kind);
       const bodyWithoutPrefix = normalizeNewlines(
-        quote.replace(/^\[[A-Z]+-\d+(?:\.\d+)?\]\s*(?:\([^)]*\)\s*)?/, ''),
+        quote.replace(/^\[[A-Z]+-\d+(?:\.\d+)*\]\s*(?:\([^)]*\)\s*)?/, ''),
       ).trim();
 
       clauses.push({
@@ -206,57 +265,66 @@ export function indexDocument(doc: TenderDocumentInput): IndexedDocument {
       continue;
     }
 
-    if (doc.kind === 'addendum') {
-      const firstLineLeadingTrim = line.text.length - line.text.trimStart().length;
-      const bodyStartUtf16 = line.startUtf16 + firstLineLeadingTrim;
-      let endIdx = idx;
+    // Parse unbracketed prose lines in both baseline and addendum documents so arbitrary plain text works without brackets.
+    const firstLineLeadingTrim = lineNoBom.length - lineNoBom.trimStart().length;
+    const bodyStartUtf16 = line.startUtf16 + bomOffset + firstLineLeadingTrim;
+    const isSingleFootnoteLine = /^(?:footnote|nota(?:\s+al\s+pie)?)\s*:/i.test(trimmed);
+    let endIdx = idx;
+    if (!isSingleFootnoteLine) {
       while (endIdx + 1 < lines.length) {
         const peek = lines[endIdx + 1]!;
         const peekTrimmed = peek.text.trim();
-        if (!peekTrimmed || /^#{1,3}\s+/.test(peekTrimmed) || /^\[[A-Z]+-\d+(?:\.\d+)?\]/.test(peekTrimmed)) {
+        if (
+          !peekTrimmed ||
+          isPlainTextHeading(peekTrimmed) !== null ||
+          /^\[[A-Z]+-\d+(?:\.\d+)*\]/.test(peekTrimmed) ||
+          /^(?:footnote|nota(?:\s+al\s+pie)?)\s*:/i.test(peekTrimmed)
+        ) {
+          break;
+        }
+        // Keep distinct sentence lines separate when consecutive unstructured lines contain independent clauses.
+        const currentLineTrim = lines[endIdx]!.text.trim();
+        if (/[.;]\s*$/.test(currentLineTrim) && !/^(?:[-*•]|a\)|b\)|c\))/i.test(peekTrimmed)) {
           break;
         }
         endIdx += 1;
       }
-      const lastLine = lines[endIdx]!;
-      const bodyEndUtf16 = lastLine.endUtf16;
-      const quote = raw.slice(bodyStartUtf16, bodyEndUtf16);
-      const start = utf16IndexToCodePointOffset(raw, bodyStartUtf16);
-      const end = utf16IndexToCodePointOffset(raw, bodyEndUtf16);
-      const { startLine, endLine } = lineRangeForUtf16Span(raw, bodyStartUtf16, bodyEndUtf16);
-      unstructuredSeq += 1;
-      const clauseId = `FREE-${doc.addendumSeq}-${unstructuredSeq}`;
-
-      clauses.push({
-        clauseId,
-        targetClauseId: clauseId,
-        section: currentSection,
-        text: normalizeNewlines(quote).trim(),
-        action: 'add',
-        revertedAddendumSeqs: [],
-        revertAttribute: null,
-        isFootnote: false,
-        isUnstructured: true,
-        span: {
-          documentId: doc.id,
-          addendumSeq: doc.addendumSeq,
-          sha256,
-          section: currentSection,
-          clauseId,
-          startLine,
-          endLine,
-          start,
-          end,
-          quote,
-          verified: verifyUnicodeSpan(raw, start, end, quote),
-        },
-      });
-
-      idx = endIdx + 1;
-      continue;
     }
+    const lastLine = lines[endIdx]!;
+    const bodyEndUtf16 = lastLine.endUtf16;
+    const quote = raw.slice(bodyStartUtf16, bodyEndUtf16);
+    const start = utf16IndexToCodePointOffset(raw, bodyStartUtf16);
+    const end = utf16IndexToCodePointOffset(raw, bodyEndUtf16);
+    const { startLine, endLine } = lineRangeForUtf16Span(raw, bodyStartUtf16, bodyEndUtf16);
+    unstructuredSeq += 1;
+    const clauseId = doc.kind === 'baseline' ? `BASE-${unstructuredSeq}` : `FREE-${doc.addendumSeq}-${unstructuredSeq}`;
 
-    idx += 1;
+    clauses.push({
+      clauseId,
+      targetClauseId: clauseId,
+      section: currentSection,
+      text: normalizeNewlines(quote).trim(),
+      action: doc.kind === 'baseline' ? 'baseline' : 'add',
+      revertedAddendumSeqs: [],
+      revertAttribute: null,
+      isFootnote: isSingleFootnoteLine,
+      isUnstructured: true,
+      span: {
+        documentId: doc.id,
+        addendumSeq: doc.addendumSeq,
+        sha256,
+        section: currentSection,
+        clauseId,
+        startLine,
+        endLine,
+        start,
+        end,
+        quote,
+        verified: verifyUnicodeSpan(raw, start, end, quote),
+      },
+    });
+
+    idx = endIdx + 1;
   }
 
   return {

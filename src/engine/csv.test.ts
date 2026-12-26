@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { parseBoqCsv, parseCsvRows } from './csv.ts';
+import { appendSampleBoqCsvRow, parseBoqCsv, parseCsvRows } from './csv.ts';
 
 describe('BoQ CSV parser', () => {
   it('handles quoted commas, escaped quotes, CRLF line endings, and blank lines', () => {
@@ -61,5 +61,130 @@ L-6,C-1.1,BadTax,unit,1,5.00,12.00,75`;
     assert.equal(parsed.errors[3]?.column, 'unit_cost');
     assert.equal(parsed.errors[4]?.column, 'unit_price');
     assert.equal(parsed.errors[5]?.column, 'tax_percent');
+  });
+
+  it('appends valid rows for 7-column, reordered, Spanish comma/semicolon, TSV, header-only, and empty CSVs', () => {
+    // 7-column minimal schedule
+    const min7 = [
+      'line_id,clause_ref,description,unit,quantity,unit_cost,unit_price',
+      'MIN-1,C-1.1,Minimal cable,meter,10,50.00,70.00',
+    ].join('\n');
+    const r7 = appendSampleBoqCsvRow(min7, { jurisdiction: 'EU' });
+    assert.equal(r7.ok, true);
+    if (r7.ok) {
+      const p7 = parseBoqCsv(r7.csv);
+      assert.equal(p7.errors.length, 0);
+      assert.equal(p7.lines.length, 2);
+      assert.equal(p7.lines[1]?.lineId, 'BOQ-502');
+      assert.equal(p7.lines[1]?.unitCostCents, 25000);
+      assert.equal(p7.lines[1]?.unitPriceCents, 32500);
+      assert.equal(p7.lines[1]?.qtyMilli, 1000);
+    }
+
+    // Reordered headers with extra custom column
+    const reordered = [
+      'unit_price,description,line_id,custom_code,unit_cost,quantity,clause_ref,unit',
+      '120.00,Pump,P-1,SKU-9,90.00,2,C-1.1,unit',
+    ].join('\n');
+    const rReord = appendSampleBoqCsvRow(reordered, { jurisdiction: 'US' });
+    assert.equal(rReord.ok, true);
+    if (rReord.ok) {
+      const pReord = parseBoqCsv(rReord.csv);
+      assert.equal(pReord.errors.length, 0);
+      assert.equal(pReord.lines.length, 2);
+      assert.equal(pReord.lines[1]?.lineId, 'US-502');
+      assert.equal(pReord.lines[1]?.clauseRef, 'C-1.1');
+      assert.equal(pReord.lines[1]?.description, 'Additional editable scope line');
+      assert.equal(pReord.lines[1]?.unitCostCents, 25000);
+      assert.equal(pReord.lines[1]?.unitPriceCents, 32500);
+    }
+
+    // Spanish semicolon CSV with 8 Spanish columns
+    const esSemi = [
+      'codigo;clausula;descripcion;unidad;cantidad;coste_unitario;precio_unitario;iva',
+      'ES-1;C-1.1;Luminaria LED;ud;1,500;120,00;160,00;21',
+    ].join('\n');
+    const rSemi = appendSampleBoqCsvRow(esSemi);
+    assert.equal(rSemi.ok, true);
+    if (rSemi.ok) {
+      assert.match(rSemi.csv, /;250,00;325,00;0$/);
+      const pSemi = parseBoqCsv(rSemi.csv);
+      assert.equal(pSemi.errors.length, 0);
+      assert.equal(pSemi.lines.length, 2);
+      assert.equal(pSemi.lines[1]?.unitCostCents, 25000);
+      assert.equal(pSemi.lines[1]?.unitPriceCents, 32500);
+    }
+
+    // Spanish comma CSV with accented headers (must quote decimal commas)
+    const esComma = [
+      'código,cláusula,descripción,unidad,cantidad,coste_unitario,precio_unitario,iva',
+      'ES-2,C-1.1,Luminaria LED,ud,"1,500","120,00","160,00",21',
+    ].join('\n');
+    const rEsComma = appendSampleBoqCsvRow(esComma);
+    assert.equal(rEsComma.ok, true);
+    if (rEsComma.ok) {
+      assert.match(rEsComma.csv, /,"250,00","325,00",0$/);
+      const pEsComma = parseBoqCsv(rEsComma.csv);
+      assert.equal(pEsComma.errors.length, 0);
+      assert.equal(pEsComma.lines.length, 2);
+      assert.equal(pEsComma.lines[1]?.unitCostCents, 25000);
+      assert.equal(pEsComma.lines[1]?.unitPriceCents, 32500);
+    }
+
+    // TSV schedule
+    const tsv = [
+      'line_id\tclause_ref\tdescription\tunit\tquantity\tunit_cost\tunit_price',
+      'T-1\tC-1.1\tSensor\tunit\t5\t10.00\t15.00',
+    ].join('\n');
+    const rTsv = appendSampleBoqCsvRow(tsv);
+    assert.equal(rTsv.ok, true);
+    if (rTsv.ok) {
+      const pTsv = parseBoqCsv(rTsv.csv);
+      assert.equal(pTsv.errors.length, 0);
+      assert.equal(pTsv.lines.length, 2);
+      assert.equal(pTsv.lines[1]?.unitCostCents, 25000);
+    }
+
+    // Header-only CSV and empty CSV
+    const headerOnly = 'line_id,clause_ref,description,unit,quantity,unit_cost,unit_price\n';
+    const rHeaderOnly = appendSampleBoqCsvRow(headerOnly);
+    assert.equal(rHeaderOnly.ok, true);
+    if (rHeaderOnly.ok) {
+      const pHeaderOnly = parseBoqCsv(rHeaderOnly.csv);
+      assert.equal(pHeaderOnly.errors.length, 0);
+      assert.equal(pHeaderOnly.lines.length, 1);
+    }
+
+    const rEmpty = appendSampleBoqCsvRow('   ');
+    assert.equal(rEmpty.ok, true);
+    if (rEmpty.ok) {
+      const pEmpty = parseBoqCsv(rEmpty.csv);
+      assert.equal(pEmpty.errors.length, 0);
+      assert.equal(pEmpty.lines.length, 1);
+      assert.equal(pEmpty.lines[0]?.lineId, 'BOQ-501');
+    }
+
+    // Avoids colliding line_id
+    const collision = [
+      'line_id,clause_ref,description,unit,quantity,unit_cost,unit_price',
+      'BOQ-502,C-1.1,Existing row,unit,1,10.00,12.00',
+    ].join('\n');
+    const rColl = appendSampleBoqCsvRow(collision);
+    assert.equal(rColl.ok, true);
+    if (rColl.ok) {
+      assert.equal(rColl.lineId, 'BOQ-503');
+      const pColl = parseBoqCsv(rColl.csv);
+      assert.equal(pColl.errors.length, 0);
+      assert.equal(pColl.lines.length, 2);
+    }
+
+    // Refuses broken quoting or missing required columns
+    const badQuote = 'line_id,clause_ref,description,unit,quantity,unit_cost,unit_price\nL-1,C-1.1,"open';
+    const rBadQuote = appendSampleBoqCsvRow(badQuote);
+    assert.equal(rBadQuote.ok, false);
+
+    const missingCol = 'line_id,description\nL-1,Only two columns';
+    const rMissing = appendSampleBoqCsvRow(missingCol);
+    assert.equal(rMissing.ok, false);
   });
 });

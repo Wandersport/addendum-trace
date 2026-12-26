@@ -1,4 +1,4 @@
-import { parseDecimalToCents, parseDecimalToMilli } from './money.ts';
+import { formatQtyMilli, parseDecimalToCents, parseDecimalToMilli } from './money.ts';
 import type { ChangeType, DiffToken, SeverityLevel } from './types.ts';
 
 export function normalizeNewlines(text: string): string {
@@ -84,23 +84,24 @@ export interface UnitExtraction {
 
 export function extractUnitSpec(text: string): UnitExtraction | null {
   const packMatch =
-    /\bper\s+(\d+)(?:[\s-]*(?:met(?:er|re)s?|m|feet|foot|ft|cm|mm|units?|nodes?|cassettes?|items?|pieces?|panels?|modules?))?(?:[\s-]+(?:roll|spool|box|pallet|kit|bundle|pack|crate|rack\s+kit))\b|\bper\s+(?:pallet|crate|box|rack\s+kit|bundle|pack)\s+of\s+(\d+)\s+([\p{L}]+)/iu.exec(
+    /\bper\s+(\d+)(?:[\s-]*(?:met(?:er|re)s?|m|feet|foot|ft|cm|mm|units?|nodes?|cassettes?|items?|pieces?|panels?|modules?|luminaires?))?(?:[\s-]+(?:roll|spool|box|pallet|kit|bundle|pack|crate|rack\s+kit))\b|\bper\s+(?:pallet|crate|box|rack\s+kit|bundle|pack)\s+of\s+(\d+)\s+([\p{L}]+)|\bpor\s+(?:pal[eé]|caja|bobina|rollo|lote|paquete|kit|bulto)\s+de\s+(\d+)\s+([\p{L}]+)|\bpor\s+(?:una?\s+)?(\d+)[\s-]*(?:unidades?|uds?|m|metros?|luminarias?|paneles?|m[oó]dulos?)[\s-]+(?:caja|bobina|rollo|pal[eé]|lote|paquete)\b/iu.exec(
       text,
     );
   if (packMatch) {
-    const count = Number(packMatch[1] ?? packMatch[2] ?? '1');
+    const count = Number(packMatch[1] ?? packMatch[2] ?? packMatch[4] ?? packMatch[6] ?? '1');
     if (Number.isFinite(count) && count > 1) {
       return {
         label: packMatch[0].trim(),
         packSize: count,
-        baseUnit: (packMatch[3] ?? 'unit').toLowerCase(),
+        baseUnit: (packMatch[3] ?? packMatch[5] ?? 'unit').toLowerCase(),
       };
     }
   }
 
-  const singleMatch = /\bper\s+(meter|metre|m|foot|ft|sensor node|node|filter cassette|cassette|unit|each|roll|spool|pallet)\b/i.exec(
-    text,
-  );
+  const singleMatch =
+    /\b(?:per|por)\s+(meter|metre|metro\s+lineal|metro|m|foot|ft|sensor node|node|filter cassette|cassette|luminaire|luminaria|unit|unidad|each|roll|rollo|spool|bobina|pallet|pal[eé])\b/iu.exec(
+      text,
+    );
   if (singleMatch) {
     return {
       label: singleMatch[0].trim(),
@@ -113,7 +114,7 @@ export function extractUnitSpec(text: string): UnitExtraction | null {
 
 export function extractStandards(text: string): string[] {
   const pattern =
-    /\b(?:EN|IEC|ISO|UL|AWWA|NIST|NFPA)\s+(?:SP\s+)?[A-Z0-9][A-Z0-9.:/-]*(?:\s+Rev\.?\s*[0-9A-Z.-]+)*/g;
+    /\b(?:UNE-EN|UNE|CTE|REBT|RITE|EN|IEC|ISO|UL|AWWA|NIST|NFPA)\s+(?:SP\s+)?[A-Z0-9][A-Z0-9.:/-]*(?:\s+Rev\.?\s*[0-9A-Z.-]+)*/g;
   const found = new Set<string>();
   let match: RegExpExecArray | null = pattern.exec(text);
   while (match) {
@@ -129,14 +130,14 @@ export function extractStandards(text: string): string[] {
 export function detectAmbiguityReasons(text: string, changeType: ChangeType): string[] {
   const reasons: string[] = [];
   const patterns: Array<[RegExp, string]> = [
-    [/\bas directed\b/i, 'Open-ended "as directed" instruction lacks fixed scope.'],
-    [/\bsubject to (?:field|site|engineer|owner)\b/i, 'Cost or quantity is subject to later field determination.'],
-    [/\bto be confirmed|\bTBD\b/i, 'Scope contains unconfirmed TBD terms.'],
-    [/\bor (?:approved )?equivalent\b/i, 'Alternate product equivalence may change procurement pricing.'],
-    [/\b(?:crane|liftgate|escort|rigging|night delivery|special handling)\b/i, 'Specialized logistics surcharge requires supplier quote confirmation.'],
-    [/\bat contractor(?:'s)? expense\b/i, 'Cost shifted to contractor without specified allowance.'],
-    [/\breasonable\b/i, 'Non-numeric "reasonable" qualifier is ambiguous for automated pricing.'],
-    [/\bwhere applicable\b/i, 'Conditional "where applicable" scope requires line-level verification.'],
+    [/\bas directed\b|\bseg[uú]n indicaciones\b|\bseg[uú]n obra\b/i, 'Open-ended "as directed" instruction lacks fixed scope.'],
+    [/\bsubject to (?:field|site|engineer|owner)\b|\bsujeto a (?:obra|campo|direcci[oó]n facultativa|propiedad)\b/i, 'Cost or quantity is subject to later field determination.'],
+    [/\bto be confirmed|\bTBD\b|\bpor confirmar\b|\bpendiente de confirmar\b/i, 'Scope contains unconfirmed TBD terms.'],
+    [/\bor (?:approved )?equivalent\b|\bo equivalente\b|\bo similar\b/i, 'Alternate product equivalence may change procurement pricing.'],
+    [/\b(?:crane|liftgate|escort|rigging|night delivery|special handling|gr[uú]a|plataforma elevadora|entrega nocturna|acceso nocturno|manipulaci[oó]n especial)\b/i, 'Specialized logistics surcharge requires supplier quote confirmation.'],
+    [/\bat contractor(?:'s)? expense\b|\ba cargo del contratista\b|\ba coste del contratista\b/i, 'Cost shifted to contractor without specified allowance.'],
+    [/\breasonable\b|\brazonable\b/i, 'Non-numeric "reasonable" qualifier is ambiguous for automated pricing.'],
+    [/\bwhere applicable\b|\bcuando proceda\b|\ben su caso\b/i, 'Conditional "where applicable" scope requires line-level verification.'],
   ];
 
   for (const [regex, reason] of patterns) {
@@ -154,10 +155,18 @@ export function detectAmbiguityReasons(text: string, changeType: ChangeType): st
 
 const EXCLUDED_QTY_UNITS = new Set([
   'months',
+  'meses',
   'days',
+  'dias',
+  'días',
   'weeks',
+  'semanas',
   'hours',
+  'horas',
   'hrs',
+  'years',
+  'anos',
+  'años',
   '%',
   'mm',
   'cm',
@@ -167,6 +176,10 @@ const EXCLUDED_QTY_UNITS = new Set([
   'kva',
   'kw',
   'mw',
+  'w',
+  'lm',
+  'kwh',
+  'mwh',
   'hz',
   'bar',
   'psi',
@@ -175,18 +188,25 @@ const EXCLUDED_QTY_UNITS = new Set([
   'mm2',
 ]);
 
+const SPANISH_QTY_CUE_RE = /\b(?:cantidad|suministrar|suministro|dotaci[oó]n|incluir|reserva|unidades|uds|luminarias|paneles|bobinas|rollos|pal[eé]s)\b/iu;
+
 export function extractQuantityValue(text: string): { raw: string; qtyMilli: number; unitHint: string } | null {
   const qtyRegex =
-    /\b(?:quantity|qty|supply|furnish|provide|spare stock|reserve|include)\s*(?:is|of|:|=|increased to|reduced to|adjusted to|revised to|set to)?\s*(\d+(?:,\d{3})*(?:\.\d+)?)(?:[ \t]*(%|(?:units|cabinets|meters|metres|rolls|feet|ft|nodes|cassettes|panels|spools|pallets|hours|hrs|weeks|days|months|mm|cm|km|kg|kv|kva|kw|mw|hz|bar|psi|db|m2|mm2)\b))?(?=$|[\s,;.)])/gi;
+    /\b(?:quantity|qty|supply|furnish|provide|spare stock|reserve|include|cantidad|suministrar|suministro|dotaci[oó]n|incluir|reserva)\s*(?:is|of|de|:|=|increased to|reduced to|adjusted to|revised to|set to|ampliada a|reducida a|ajustada a|revisada a)?\s*(\d{1,3}(?:\.\d{3})+,\d+|\d{1,3}(?:,\d{3})+\.\d+|\d{1,3}(?:\.\d{3})+|\d{1,3}(?:,\d{3})+|\d+(?:[.,]\d+)?)(?:[ \t]*(%|(?:units|unidades|uds|cabinets|luminaires|luminarias|meters|metres|metros|rolls|rollos|feet|ft|nodes|cassettes|panels|paneles|spools|bobinas|pallets|pal[eé]s|hours|horas|hrs|weeks|semanas|days|d[ií]as|dias|months|meses|years|a[nñ]os|mm|cm|km|kg|kv|kva|kw|mw|w|lm|kwh|mwh|hz|bar|psi|db|m2|mm2)\b))?(?=$|[\s;)]|[.,](?!\d))/giu;
   let qtyMatch: RegExpExecArray | null = qtyRegex.exec(text);
   while (qtyMatch) {
-    const raw = (qtyMatch[1] ?? '').replace(/,/g, '');
+    const rawMatched = qtyMatch[1] ?? '';
     const unitHint = (qtyMatch[2] ?? '').toLowerCase();
-    if (!EXCLUDED_QTY_UNITS.has(unitHint)) {
+    const afterMatch = text.slice(qtyMatch.index + qtyMatch[0].length);
+    const followedByCurrency = /^[ \t]*(?:€|\$|£|\b(?:EUR|USD|GBP)\b)/i.test(afterMatch);
+    if (!EXCLUDED_QTY_UNITS.has(unitHint) && !followedByCurrency) {
       try {
+        const isSpanishContext = SPANISH_QTY_CUE_RE.test(qtyMatch[0]);
+        const qtyMilli = parseDecimalToMilli(rawMatched, isSpanishContext ? 'es' : 'auto');
+        const raw = formatQtyMilli(qtyMilli).replace(/,/g, '');
         return {
           raw,
-          qtyMilli: parseDecimalToMilli(raw),
+          qtyMilli,
           unitHint,
         };
       } catch {
@@ -199,9 +219,9 @@ export function extractQuantityValue(text: string): { raw: string; qtyMilli: num
 }
 
 const FEE_PREFIX_NEGATION_RE =
-  /\b(?:no|not|without|waive[ds]?|remov(?:e[ds]?|ing)|eliminat(?:e[ds]?|ing)|exclud(?:e[ds]?|ing)|cancel(?:l?ed|ing)?|delete[ds]?|optional)\b/i;
+  /\b(?:no|not|without|sin|waive[ds]?|remov(?:e[ds]?|ing)|eliminat(?:e[ds]?|ing)|exclud(?:e[ds]?|ing)|exent[oa]s?|excluid[oa]s?|suprimid[oa]s?|eliminad[oa]s?|cancel(?:l?ed|ing)?|anulad[oa]s?|bonificad[oa]s?|delete[ds]?|optional|opcional)\b/i;
 const FEE_SUFFIX_NEGATION_RE =
-  /\b(?:waived|removed|eliminated|excluded|cancel(?:l?ed)?|deleted|not\s+required|not\s+applicable|not\s+included|no\s+longer\s+required|optional)\b/i;
+  /\b(?:waived|removed|eliminated|excluded|cancel(?:l?ed)?|deleted|exent[oa]|excluid[oa]|suprimid[oa]|eliminad[oa]|anulad[oa]|bonificad[oa]|not\s+required|not\s+applicable|not\s+included|no\s+longer\s+required|no\s+exigible|no\s+obligatori[oa]|optional|opcional)\b/i;
 
 function isFeeMatchNegated(text: string, start: number, end: number): boolean {
   const clauseStart =
@@ -218,46 +238,84 @@ function isFeeMatchNegated(text: string, start: number, end: number): boolean {
   const clauseEnd = delimiters.length > 0 ? Math.min(...delimiters) : text.length;
 
   const prefix = text
-    .slice(Math.max(clauseStart, start - 44), start)
-    .replace(/\b(?:no\s+longer|not)\s+waived\b/gi, '');
+    .slice(Math.max(clauseStart, start - 48), start)
+    .replace(/\b(?:no\s+longer|not)\s+waived\b|\bya\s+no\s+est[aá]\s+exent[oa]\b/gi, '');
   const suffix = text
-    .slice(end, Math.min(clauseEnd, end + 32))
-    .replace(/\b(?:no\s+longer|not)\s+waived\b/gi, '');
+    .slice(end, Math.min(clauseEnd, end + 36))
+    .replace(/\b(?:no\s+longer|not)\s+waived\b|\bya\s+no\s+est[aá]\s+exent[oa]\b/gi, '');
   return FEE_PREFIX_NEGATION_RE.test(prefix) || FEE_SUFFIX_NEGATION_RE.test(suffix);
 }
 
+const FEE_AMOUNT_SRC =
+  '(?<![\\d.,])(?:[1-9]\\d{0,2}(?:\\.\\d{3})+,\\d{1,2}|[1-9]\\d{0,2}(?:,\\d{3})+\\.\\d{1,2}|[1-9]\\d{0,2}(?:\\.\\d{3})+|[1-9]\\d{0,2}(?:,\\d{3})+|\\d+[.,]\\d{1,2}|\\d+)(?![\\d]|[.,]\\d)';
+
 export function extractExplicitFeeCents(text: string): number | null {
-  const patterns = [
-    /(?:€|\$|EUR\s*|USD\s*)(\d+(?:,\d{3})*(?:\.\d{1,2})?)\s*(?:fixed|flat|fee|audit|compliance|surcharge|certification)/gi,
-    /(?:(?:fixed|flat|audit|certification|compliance)\s+)+(?:fee|allowance|cost)\s+of\s+(?:€|\$|EUR\s*|USD\s*)(\d+(?:,\d{3})*(?:\.\d{1,2})?)/gi,
+  const patterns: Array<{ regex: RegExp; currencyGroup: number[]; amountGroup: number[] }> = [
+    {
+      regex: new RegExp(
+        `(€|\\$|\\bEUR\\b|\\bUSD\\b)\\s*(${FEE_AMOUNT_SRC})\\s*(?:(?:de|of)\\s+)?(?:fixed|flat|fee|audit|compliance|surcharge|certification|cuota|tarifa|auditor[ií]a|recargo|suplemento|canon|tasa)`,
+        'giu',
+      ),
+      currencyGroup: [1],
+      amountGroup: [2],
+    },
+    {
+      regex: new RegExp(
+        `(${FEE_AMOUNT_SRC})\\s*(€|\\$|\\bEUR\\b|\\bUSD\\b)\\s*(?:(?:de|of|for)\\s+)?(?:fixed|flat|fee|audit|compliance|surcharge|certification|cuota|tarifa|auditor[ií]a|recargo|suplemento|canon|tasa)`,
+        'giu',
+      ),
+      currencyGroup: [2],
+      amountGroup: [1],
+    },
+    {
+      regex: new RegExp(
+        `(?:(?:fixed|flat|audit|certification|compliance)\\s+)+(?:fee|allowance|cost)\\s+(?:of\\s+|de\\s+)(?:(€|\\$|\\bEUR\\b|\\bUSD\\b)\\s*(${FEE_AMOUNT_SRC})|(${FEE_AMOUNT_SRC})\\s*(€|\\$|\\bEUR\\b|\\bUSD\\b))`,
+        'giu',
+      ),
+      currencyGroup: [1, 4],
+      amountGroup: [2, 3],
+    },
+    {
+      regex: new RegExp(
+        `(?:(?:cuota|tarifa|coste|costo|importe)\\s+fij[oa]|auditor[ií]a|certificaci[oó]n|recargo|suplemento|canon|tasa)(?:\\s+(?:de|fij[oa]|obligatori[oa]|de\\s+cumplimiento|por\\s+auditor[ií]a))*\\s+(?:de\\s+)?(?:(€|\\$|\\bEUR\\b|\\bUSD\\b)\\s*(${FEE_AMOUNT_SRC})|(${FEE_AMOUNT_SRC})\\s*(€|\\$|\\bEUR\\b|\\bUSD\\b))`,
+        'giu',
+      ),
+      currencyGroup: [1, 4],
+      amountGroup: [2, 3],
+    },
   ];
-  for (const pattern of patterns) {
-    let match: RegExpExecArray | null = pattern.exec(text);
+  for (const { regex, currencyGroup, amountGroup } of patterns) {
+    let match: RegExpExecArray | null = regex.exec(text);
     while (match) {
-      if (!isFeeMatchNegated(text, match.index, match.index + match[0].length)) {
+      const amountToken = amountGroup.map((idx) => match?.[idx] ?? '').find(Boolean) ?? '';
+      const currencyToken = currencyGroup.map((idx) => match?.[idx] ?? '').find(Boolean)?.trim() ?? '';
+      if (amountToken && !isFeeMatchNegated(text, match.index, match.index + match[0].length)) {
         try {
-          return parseDecimalToCents(match[1] ?? '0');
+          return parseDecimalToCents(currencyToken ? `${currencyToken} ${amountToken}` : amountToken);
         } catch {
           return null;
         }
       }
-      match = pattern.exec(text);
+      match = regex.exec(text);
     }
   }
   return null;
 }
 
 export function extractPercentValue(text: string): number | null {
-  const match = /(\d+(?:\.\d+)?)\s*%/.exec(text);
+  const match = /(\d+(?:[.,]\d+)?)\s*%/.exec(text);
   if (!match) {
     return null;
   }
-  const val = Number(match[1]);
+  const val = Number((match[1] ?? '').replace(',', '.'));
   return Number.isFinite(val) ? val : null;
 }
 
 export function extractDurationLabel(text: string): string | null {
-  const match = /\b(\d+)\s*(calendar days|working days|business days|days|weeks|months|hours|hrs)\b/i.exec(text);
+  const match =
+    /\b(\d+)\s*(calendar days|working days|business days|d[ií]as naturales|d[ií]as h[aá]biles|d[ií]as laborables|days|d[ií]as|dias|weeks|semanas|months|meses|hours|horas|hrs|years|a[nñ]os)\b/iu.exec(
+      text,
+    );
   return match ? `${match[1]} ${match[2]}` : null;
 }
 
@@ -363,8 +421,14 @@ export function classifyClauseChange(
     };
   }
 
-  const oldOptional = /\b(?:optional|waived|not required|may optionally|at bidder(?:'s)? discretion|recommended only)\b/i.test(normOld);
-  const newMandatory = /\b(?:mandatory|required|shall be submitted|must provide|no longer waived|strictly required)\b/i.test(normNew);
+  const oldOptional =
+    /\b(?:optional|waived|not required|may optionally|at bidder(?:'s)? discretion|recommended only|opcional|exent[oa]|dispensad[oa]|no\s+(?:ser[aá]\s+)?obligatori[oa]|a\s+criterio\s+del\s+licitador|recomendad[oa])\b/i.test(
+      normOld,
+    );
+  const newMandatory =
+    /\b(?:mandatory|required|shall be submitted|must provide|no longer waived|strictly required|obligatori[oa]|exigible|deber[aá]\s+(?:presentar|aportar)|estrictamente\s+obligatori[oa]|imprescindible|ya\s+no\s+est[aá]\s+exent[oa])\b/i.test(
+      normNew,
+    );
   if (oldOptional && newMandatory) {
     const oldDur = extractDurationLabel(normOld);
     const newDur = extractDurationLabel(normNew);
@@ -393,10 +457,11 @@ export function classifyClauseChange(
     };
   }
 
-  const freightRegex = /\b(?:DAP|DDP|FOB\s+Origin|FOB\s+Destination|CIF|EXW|Inside Delivery|dockside|bonded yard|crane offload|liftgate|freight|escort|climate-controlled)\b/i;
+  const freightRegex =
+    /\b(?:DAP|DDP|FOB\s+Origin|FOB\s+Destination|CIF|EXW|Inside Delivery|dockside|bonded yard|crane offload|liftgate|freight|escort|climate-controlled|entrega\s+en\s+obra|a\s+pie\s+de\s+obra|descarga\s+con\s+gr[uú]a|portes\s+(?:pagados|debidos)|franco\s+f[aá]brica|almac[eé]n\s+municipal|transporte\s+incluido)\b/i;
   if ((isFootnote && freightRegex.test(normNew)) || (freightRegex.test(normOld) && freightRegex.test(normNew))) {
     const freightTermPattern =
-      /\b(?:(?:DAP|DDP|CIF|EXW)\s+[\p{L}\p{M}\p{N}][\p{L}\p{M}\p{N} '&/-]*|FOB\s+(?:Origin|Destination(?:,\s*Inside Delivery)?))/iu;
+      /\b(?:(?:DAP|DDP|CIF|EXW)\s+[\p{L}\p{M}\p{N}€$£](?:[\p{L}\p{M}\p{N} '\u00a0&/€$£-]|[.,](?=\d))*|FOB\s+(?:Origin|Destination(?:,\s*Inside Delivery)?))/iu;
     const oldTermMatch = freightTermPattern.exec(normOld);
     const newTermMatch = freightTermPattern.exec(normNew);
     const amb = [...detectAmbiguityReasons(normNew, 'freight_terms'), ...feeReviewNotes];
@@ -463,7 +528,7 @@ export function classifyClauseChange(
     };
   }
 
-  const warrantyBondRegex = /\b(?:warranty|bond|retainage|spare stock|reserve stock)\b/i;
+  const warrantyBondRegex = /\b(?:warranty|bond|retainage|spare stock|reserve stock|garant[ií]a|fianza|aval|retenci[oó]n|repuestos|stock\s+de\s+reserva)\b/i;
   if (warrantyBondRegex.test(normOld) || warrantyBondRegex.test(normNew)) {
     const oldPct = extractPercentValue(normOld);
     const newPct = extractPercentValue(normNew);

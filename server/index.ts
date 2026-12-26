@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { pathToFileURL } from 'node:url';
-import { parseBoqCsv } from '../src/engine/csv.ts';
+import { parseBoqSchedule } from '../src/engine/import.ts';
 import { sanitizeExternalUrl } from '../src/engine/export.ts';
 import { traceTender } from '../src/engine/tracer.ts';
 import type {
@@ -12,6 +12,15 @@ import type {
   TenderDocumentInput,
   TraceRequest,
 } from '../src/engine/types.ts';
+import {
+  DEFAULT_TAVILY_URL,
+  resolveBudgetConfig,
+  safeEndpointLabel,
+  ServerBudgetLedger,
+  summarizeTraceAttempts,
+  type BudgetConfigInput,
+  type ProviderTraceEntry,
+} from '../src/engine/providerTrace.ts';
 import {
   analyzeWithNebiusTokenFactory,
   DEFAULT_NEBIUS_BASE_URL,
@@ -61,6 +70,7 @@ export interface ServerConfig {
   nebiusReasoningModel?: string;
   tavilyApiKey?: string;
   tavilyEndpointUrl?: string;
+  budget?: BudgetConfigInput;
   fetchImpl?: typeof fetch;
 }
 
@@ -639,15 +649,57 @@ function validateTraceRequest(
   };
 }
 
+function pickBudgetInput(
+  configBudget: BudgetConfigInput | undefined,
+  field: keyof BudgetConfigInput,
+  envKey: string,
+): unknown {
+  if (configBudget && Object.prototype.hasOwnProperty.call(configBudget, field)) {
+    return configBudget[field];
+  }
+  return process.env[envKey];
+}
+
+function firstNonBlank(...values: Array<string | undefined>): string | undefined {
+  for (const value of values) {
+    if (typeof value === 'string' && value.trim().length > 0) {
+      return value.trim();
+    }
+  }
+  return undefined;
+}
+
 export function createAddendumTraceServer(config: ServerConfig = {}): Server {
   const nebiusApiKey = config.nebiusApiKey ?? process.env['NEBIUS_API_KEY'];
-  const nebiusBaseUrl = config.nebiusBaseUrl ?? process.env['NEBIUS_BASE_URL'] ?? DEFAULT_NEBIUS_BASE_URL;
+  const nebiusBaseUrl =
+    firstNonBlank(config.nebiusBaseUrl, process.env['NEBIUS_BASE_URL']) ?? DEFAULT_NEBIUS_BASE_URL;
   const nebiusFastModel =
-    config.nebiusFastModel ?? process.env['NEBIUS_MODEL_FAST'] ?? process.env['NEBIUS_MODEL'] ?? DEFAULT_NEBIUS_FAST_MODEL;
+    firstNonBlank(config.nebiusFastModel, process.env['NEBIUS_MODEL_FAST'], process.env['NEBIUS_MODEL']) ??
+    DEFAULT_NEBIUS_FAST_MODEL;
   const nebiusReasoningModel =
-    config.nebiusReasoningModel ?? process.env['NEBIUS_MODEL_REASONING'] ?? DEFAULT_NEBIUS_REASONING_MODEL;
+    firstNonBlank(config.nebiusReasoningModel, process.env['NEBIUS_MODEL_REASONING']) ??
+    DEFAULT_NEBIUS_REASONING_MODEL;
   const tavilyApiKey = config.tavilyApiKey ?? process.env['TAVILY_API_KEY'];
-  const tavilyEndpointUrl = config.tavilyEndpointUrl ?? process.env['TAVILY_ENDPOINT_URL'];
+  const tavilyEndpointUrl =
+    firstNonBlank(config.tavilyEndpointUrl, process.env['TAVILY_ENDPOINT_URL']) ?? DEFAULT_TAVILY_URL;
+
+  // Single shared ledger per server instance enforces fail-closed limits across concurrent requests and retries.
+  const budgetLedger = new ServerBudgetLedger(
+    resolveBudgetConfig({
+      nebiusMaxRequests: pickBudgetInput(config.budget, 'nebiusMaxRequests', 'NEBIUS_MAX_REQUESTS'),
+      nebiusMaxTokensBudget: pickBudgetInput(
+        config.budget,
+        'nebiusMaxTokensBudget',
+        'NEBIUS_MAX_TOKENS_BUDGET',
+      ),
+      nebiusMaxOutputTokens: pickBudgetInput(
+        config.budget,
+        'nebiusMaxOutputTokens',
+        'NEBIUS_MAX_OUTPUT_TOKENS',
+      ),
+      tavilyMaxRequests: pickBudgetInput(config.budget, 'tavilyMaxRequests', 'TAVILY_MAX_REQUESTS'),
+    }),
+  );
 
   return createServer(async (req, res) => {
     const originCheck = checkLoopbackOrigin(req.headers['origin']);
@@ -696,9 +748,11 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
             service: 'addendum-trace-server',
             nebiusConfigured: Boolean(nebiusApiKey && nebiusApiKey.trim().length > 0),
             tavilyConfigured: Boolean(tavilyApiKey && tavilyApiKey.trim().length > 0),
-            nebiusBaseUrl: DEFAULT_NEBIUS_BASE_URL,
+            nebiusBaseUrl: safeEndpointLabel(nebiusBaseUrl),
+            tavilyEndpointUrl: safeEndpointLabel(tavilyEndpointUrl),
             configuredModelFast: nebiusFastModel,
             configuredModelReasoning: nebiusReasoningModel,
+            budget: budgetLedger.snapshot(),
           },
           allowOrigin,
         );
@@ -750,12 +804,30 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
         }
 
         const payload = validated.data;
-        const parsedBoq = parseBoqCsv(payload.boqCsv);
-        if (parsedBoq.lines.length > MAX_BOQ_ROWS) {
+        const parsedBoq = parseBoqSchedule(payload.boqCsv);
+        if (
+          parsedBoq.lines.length > MAX_BOQ_ROWS ||
+          parsedBoq.errors.some((err) => err.column === 'row_limit')
+        ) {
           sendJson(
             res,
             400,
-            { error: `BoQ CSV exceeds maximum of ${MAX_BOQ_ROWS} rows.` },
+            { error: `BoQ schedule exceeds maximum of ${MAX_BOQ_ROWS} rows.` },
+            allowOrigin,
+          );
+          return;
+        }
+        if (
+          (payload.useNebius === true || payload.lookupStandards === true) &&
+          (parsedBoq.errors.length > 0 || parsedBoq.lines.length === 0)
+        ) {
+          const firstErr = parsedBoq.errors[0]?.message ?? 'Cost schedule contains zero valid rows.';
+          sendJson(
+            res,
+            400,
+            {
+              error: `Cannot dispatch provider calls with invalid or partial ${parsedBoq.format.toUpperCase()} schedule (${parsedBoq.errors.length} error(s)): ${firstErr}`,
+            },
             allowOrigin,
           );
           return;
@@ -788,6 +860,7 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
 
         let serverAiFindings: TraceRequest['externalAiFindings'] = [];
         let externalStandards = payload.externalStandards ?? [];
+        const traceAttempts: ProviderTraceEntry[] = [];
 
         if (payload.useNebius === true) {
           const nebiusRes = await analyzeWithNebiusTokenFactory(
@@ -799,6 +872,7 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
               baseUrl: nebiusBaseUrl,
               fastModel: nebiusFastModel,
               reasoningModel: nebiusReasoningModel,
+              ledger: budgetLedger,
               fetchImpl: config.fetchImpl,
             },
           );
@@ -812,6 +886,7 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
             retriesUsed: nebiusRes.retriesUsed,
             message: nebiusRes.message,
           };
+          traceAttempts.push(...nebiusRes.trace);
           if (nebiusRes.findings.length > 0) {
             serverAiFindings = nebiusRes.findings;
           }
@@ -826,6 +901,7 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
             {
               apiKey: tavilyApiKey,
               endpointUrl: tavilyEndpointUrl,
+              ledger: budgetLedger,
               fetchImpl: config.fetchImpl,
             },
           );
@@ -837,6 +913,7 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
             standardsVerified: tavilyRes.standardsVerified,
             message: tavilyRes.message,
           };
+          traceAttempts.push(...tavilyRes.trace);
           if (tavilyRes.evidence.length > 0) {
             externalStandards = tavilyRes.evidence;
           }
@@ -844,6 +921,12 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
             integration.engineMode = 'server-nebius-tavily';
           }
         }
+
+        integration.providerTrace = summarizeTraceAttempts(
+          traceAttempts,
+          budgetLedger.snapshot(),
+          new Date().toISOString(),
+        );
 
         const finalResult = traceTender(
           {

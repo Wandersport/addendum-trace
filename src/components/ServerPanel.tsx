@@ -1,4 +1,10 @@
 import { isAllowedLoopbackServerUrl } from '../engine/export.ts';
+import {
+  DEFAULT_NEBIUS_BASE_URL,
+  DEFAULT_TAVILY_URL,
+  safeEndpointLabel,
+  type BudgetSnapshot,
+} from '../engine/providerTrace.ts';
 import type { IntegrationReport } from '../engine/types.ts';
 
 export { isAllowedLoopbackServerUrl };
@@ -9,8 +15,10 @@ export interface ServerHealthSnapshot {
   nebiusConfigured: boolean;
   tavilyConfigured: boolean;
   nebiusBaseUrl: string;
+  tavilyEndpointUrl?: string;
   configuredModelFast: string;
   configuredModelReasoning: string;
+  budget?: BudgetSnapshot;
   checkedAt: string;
 }
 
@@ -28,11 +36,13 @@ interface ServerPanelProps {
   serverActive: boolean;
   serverStale: boolean;
   busy: boolean;
+  scheduleBlockedMessage?: string;
   errorMessage: string;
   statusMessage: string;
   onCheckHealth: () => void;
   onRunServerTrace: () => void;
   onClearServerResult: () => void;
+  onOpenTraceDrawer: () => void;
 }
 
 export function ServerPanel({
@@ -49,11 +59,13 @@ export function ServerPanel({
   serverActive,
   serverStale,
   busy,
+  scheduleBlockedMessage,
   errorMessage,
   statusMessage,
   onCheckHealth,
   onRunServerTrace,
   onClearServerResult,
+  onOpenTraceDrawer,
 }: ServerPanelProps) {
   const urlValid = isAllowedLoopbackServerUrl(serverUrl);
 
@@ -95,10 +107,18 @@ export function ServerPanel({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={busy || !urlValid}
+          disabled={busy || !urlValid || Boolean(scheduleBlockedMessage)}
+          title={scheduleBlockedMessage || undefined}
           onClick={onRunServerTrace}
         >
           Run server trace
+        </button>
+        <button
+          type="button"
+          className="btn btn-secondary"
+          onClick={onOpenTraceDrawer}
+        >
+          Open Trace & Budget Drawer
         </button>
         {serverActive && (
           <button type="button" className="btn btn-ghost" onClick={onClearServerResult}>
@@ -110,6 +130,12 @@ export function ServerPanel({
       {!urlValid && (
         <p className="inline-error" role="alert">
           Only loopback URLs on http://127.0.0.1 or http://localhost are allowed from the browser UI.
+        </p>
+      )}
+
+      {scheduleBlockedMessage && (
+        <p className="inline-error" role="alert">
+          {scheduleBlockedMessage}
         </p>
       )}
 
@@ -187,6 +213,24 @@ export function ServerPanel({
                 Tavily key configured: <strong>{health.tavilyConfigured ? 'Yes' : 'No'}</strong>
                 <br />
                 Models: <span className="mono">{health.configuredModelFast}</span>, <span className="mono">{health.configuredModelReasoning}</span>
+                <br />
+                Nebius URL: <span className="mono wrap-anywhere">{safeEndpointLabel(health.nebiusBaseUrl.trim() || DEFAULT_NEBIUS_BASE_URL)}</span>
+                <br />
+                Tavily URL: <span className="mono wrap-anywhere">{safeEndpointLabel((health.tavilyEndpointUrl ?? '').trim() || DEFAULT_TAVILY_URL)}</span>
+                {health.budget && (
+                  <>
+                    <br />
+                    Budget caps:{' '}
+                    {health.budget.valid ? (
+                      <strong>
+                        Nebius {health.budget.configured.nebiusMaxRequests} req /{' '}
+                        {health.budget.configured.nebiusMaxTokensBudget.toLocaleString('en-US')} tok (max_tokens {health.budget.configured.nebiusMaxOutputTokens}) | Tavily {health.budget.configured.tavilyMaxRequests} req
+                      </strong>
+                    ) : (
+                      <strong className="tone-neg">Invalid (failed closed to 0)</strong>
+                    )}
+                  </>
+                )}
                 <br />
                 Checked: <span className="mono">{health.checkedAt}</span>
               </p>

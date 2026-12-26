@@ -202,9 +202,10 @@ describe('tracer across all 3 demo cases', () => {
     assert.match(stdRisk.detail, /retrieved_unverified/);
   });
 
-  it('has deterministic metadata for all 3 cases with unique IDs', () => {
-    assert.equal(TENDER_CASES.length, 3);
-    assert.equal(new Set(TENDER_CASES.map((c) => c.id)).size, 3);
+  it('has deterministic metadata for all 4 cases with unique IDs', () => {
+    assert.equal(TENDER_CASES.length, 4);
+    assert.equal(new Set(TENDER_CASES.map((c) => c.id)).size, 4);
+    assert.ok(TENDER_CASES.some((c) => c.id === 'es-municipal-energy-retrofit'));
   });
 });
 
