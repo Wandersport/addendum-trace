@@ -38,7 +38,7 @@ interface SourceEditorProps {
   documents: DocumentDigest[];
   csvErrors: CsvParseError[];
   isCustomMode: boolean;
-  showingLastValidFallback: boolean;
+  scheduleInvalid: boolean;
   onChangeDraft: (next: EditableCaseDraft) => void;
   onResetCase: () => void;
   onClearCustom?: () => void;
@@ -64,7 +64,7 @@ export function SourceEditor({
   documents,
   csvErrors,
   isCustomMode,
-  showingLastValidFallback,
+  scheduleInvalid,
   onChangeDraft,
   onResetCase,
   onClearCustom,
@@ -788,9 +788,9 @@ export function SourceEditor({
             {newRowError}
           </p>
         )}
-        {showingLastValidFallback && (
+        {scheduleInvalid && (
           <div className="upload-alert upload-alert-error" role="alert">
-            Schedule parse failed. Keeping the last valid recosted results in view until the error(s) below are fixed.
+            Schedule validation failed. Monetary totals, cost chart, exports, and server trace dispatch are blocked until resolved. Document digests and Clause Diff remain live.
           </div>
         )}
         {csvErrors.length > 0 && (

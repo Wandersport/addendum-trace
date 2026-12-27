@@ -1,6 +1,8 @@
 import { MAX_BOQ_ROWS, parseBoqCsv } from './csv.ts';
 import {
+  applyBpsCents,
   formatQtyMilli,
+  lineAmountCents,
   parseDecimalToCents,
   parseDecimalToMilli,
   parsePercentToBps,
@@ -401,6 +403,25 @@ export function parseBoqJson(jsonText: string): {
         row: rowNumber,
         column: 'tax_percent',
         message: err instanceof Error ? err.message : 'Invalid tax percentage.',
+      });
+      continue;
+    }
+
+    try {
+      const baseCost = lineAmountCents(qtyMilli, unitCostCents, 1);
+      const baseBid = lineAmountCents(qtyMilli, unitPriceCents, 1);
+      const baseTax = applyBpsCents(baseBid, taxBps);
+      if (!Number.isSafeInteger(baseCost) || !Number.isSafeInteger(baseBid + baseTax)) {
+        throw new Error('Monetary value out of safe integer range.');
+      }
+    } catch (err) {
+      errors.push({
+        row: rowNumber,
+        column: 'amount',
+        message:
+          err instanceof Error
+            ? `Row "${lineId}" baseline amount overflow: ${err.message}`
+            : `Row "${lineId}" baseline amount exceeds safe integer range.`,
       });
       continue;
     }

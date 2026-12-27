@@ -1,5 +1,11 @@
-import { formatQtyMilli, parseDecimalToCents, parseDecimalToMilli } from './money.ts';
-import type { ChangeType, DiffToken, SeverityLevel } from './types.ts';
+import {
+  formatMultiplierLabel,
+  formatQtyMilli,
+  parseDecimalToCents,
+  parseDecimalToMilli,
+  reducePositiveRatio,
+} from './money.ts';
+import type { ChangeType, CurrencyCode, DiffToken, RationalFactor, SeverityLevel } from './types.ts';
 
 export function normalizeNewlines(text: string): string {
   return text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
@@ -78,8 +84,9 @@ export function diffTokens(oldText: string, newText: string): DiffToken[] {
 
 export interface UnitExtraction {
   label: string;
-  packSize: number;
+  packSize: number | null;
   baseUnit: string;
+  unrepresentable?: boolean;
 }
 
 export function extractUnitSpec(text: string): UnitExtraction | null {
@@ -88,12 +95,22 @@ export function extractUnitSpec(text: string): UnitExtraction | null {
       text,
     );
   if (packMatch) {
-    const count = Number(packMatch[1] ?? packMatch[2] ?? packMatch[4] ?? packMatch[6] ?? '1');
-    if (Number.isFinite(count) && count > 1) {
+    const rawCount = packMatch[1] ?? packMatch[2] ?? packMatch[4] ?? packMatch[6] ?? '1';
+    const baseUnit = (packMatch[3] ?? packMatch[5] ?? 'unit').toLowerCase();
+    const count = Number(rawCount);
+    if (!/^\d+$/.test(rawCount) || !Number.isSafeInteger(count) || count <= 0) {
+      return {
+        label: packMatch[0].trim(),
+        packSize: null,
+        baseUnit,
+        unrepresentable: true,
+      };
+    }
+    if (count > 1) {
       return {
         label: packMatch[0].trim(),
         packSize: count,
-        baseUnit: (packMatch[3] ?? packMatch[5] ?? 'unit').toLowerCase(),
+        baseUnit,
       };
     }
   }
@@ -249,7 +266,23 @@ function isFeeMatchNegated(text: string, start: number, end: number): boolean {
 const FEE_AMOUNT_SRC =
   '(?<![\\d.,])(?:[1-9]\\d{0,2}(?:\\.\\d{3})+,\\d{1,2}|[1-9]\\d{0,2}(?:,\\d{3})+\\.\\d{1,2}|[1-9]\\d{0,2}(?:\\.\\d{3})+|[1-9]\\d{0,2}(?:,\\d{3})+|\\d+[.,]\\d{1,2}|\\d+)(?![\\d]|[.,]\\d)';
 
-export function extractExplicitFeeCents(text: string): number | null {
+export interface ExtractedFee {
+  cents: number;
+  currency: CurrencyCode | null;
+}
+
+function detectCurrencyCode(token: string): CurrencyCode | null {
+  const norm = token.trim().toUpperCase();
+  if (norm === '€' || norm === 'EUR') {
+    return 'EUR';
+  }
+  if (norm === '$' || norm === 'USD') {
+    return 'USD';
+  }
+  return null;
+}
+
+function scanExplicitFees(text: string): ExtractedFee[] {
   const patterns: Array<{ regex: RegExp; currencyGroup: number[]; amountGroup: number[] }> = [
     {
       regex: new RegExp(
@@ -284,6 +317,7 @@ export function extractExplicitFeeCents(text: string): number | null {
       amountGroup: [2, 3],
     },
   ];
+  const matches: Array<ExtractedFee & { index: number }> = [];
   for (const { regex, currencyGroup, amountGroup } of patterns) {
     let match: RegExpExecArray | null = regex.exec(text);
     while (match) {
@@ -291,15 +325,39 @@ export function extractExplicitFeeCents(text: string): number | null {
       const currencyToken = currencyGroup.map((idx) => match?.[idx] ?? '').find(Boolean)?.trim() ?? '';
       if (amountToken && !isFeeMatchNegated(text, match.index, match.index + match[0].length)) {
         try {
-          return parseDecimalToCents(currencyToken ? `${currencyToken} ${amountToken}` : amountToken);
+          const cents = parseDecimalToCents(currencyToken ? `${currencyToken} ${amountToken}` : amountToken);
+          matches.push({
+            cents,
+            currency: detectCurrencyCode(currencyToken),
+            index: match.index,
+          });
         } catch {
-          return null;
+          // Ignore unparseable amount token.
         }
       }
       match = regex.exec(text);
     }
   }
-  return null;
+  return matches.map(({ cents, currency }) => ({ cents, currency }));
+}
+
+export function extractExplicitFee(text: string): ExtractedFee | null {
+  const found = scanExplicitFees(text);
+  return found.length > 0 ? found[0]! : null;
+}
+
+export function extractExplicitFeeCents(text: string): number | null {
+  return extractExplicitFee(text)?.cents ?? null;
+}
+
+export function extractExplicitFeeCurrencies(text: string): CurrencyCode[] {
+  const set = new Set<CurrencyCode>();
+  for (const fee of scanExplicitFees(text)) {
+    if (fee.currency) {
+      set.add(fee.currency);
+    }
+  }
+  return [...set];
 }
 
 export function extractPercentValue(text: string): number | null {
@@ -324,8 +382,10 @@ export interface ClassificationResult {
   severity: SeverityLevel;
   confidence: number;
   multiplierFactor: number | null;
+  multiplierRatio?: RationalFactor | null;
   proposedQtyMilli: number | null;
   proposedFlatFeeCents: number | null;
+  proposedFlatFeeCurrency?: CurrencyCode | null;
   proposedUnitLabel: string | null;
   oldValueLabel: string;
   newValueLabel: string;
@@ -337,6 +397,7 @@ export function classifyClauseChange(
   oldText: string,
   newText: string,
   isFootnote: boolean,
+  expectedCurrency?: CurrencyCode,
 ): ClassificationResult {
   const normOld = normalizeNewlines(oldText).trim();
   const normNew = normalizeNewlines(newText).trim();
@@ -346,8 +407,10 @@ export function classifyClauseChange(
       severity: 'low',
       confidence: 1,
       multiplierFactor: null,
+      multiplierRatio: null,
       proposedQtyMilli: null,
       proposedFlatFeeCents: null,
+      proposedFlatFeeCurrency: null,
       proposedUnitLabel: null,
       oldValueLabel: 'Baseline wording',
       newValueLabel: 'Unchanged wording',
@@ -363,11 +426,22 @@ export function classifyClauseChange(
   const qtyChanged = Boolean(oldQty && newQty && oldQty.qtyMilli !== newQty.qtyMilli);
   const proposedQtyMilli = qtyChanged ? newQty!.qtyMilli : null;
 
-  const oldFeeCents = extractExplicitFeeCents(normOld);
-  const newFeeCents = extractExplicitFeeCents(normNew);
+  const oldFee = extractExplicitFee(normOld);
+  const newFee = extractExplicitFee(normNew);
+  const oldFeeCents = oldFee?.cents ?? null;
+  const newFeeCents = newFee?.cents ?? null;
+  const newFeeCurrencies = extractExplicitFeeCurrencies(normNew);
   let proposedFlatFeeCents: number | null = null;
+  let proposedFlatFeeCurrency: CurrencyCode | null = newFee?.currency ?? null;
   const feeReviewNotes: string[] = [];
-  if (newFeeCents !== null && newFeeCents > 0) {
+
+  if (oldFee && newFee && oldFee.currency && newFee.currency && oldFee.currency !== newFee.currency) {
+    feeReviewNotes.push(
+      `Currency mismatch between baseline fee (${oldFee.currency} ${(oldFee.cents / 100).toFixed(2)}) and amended fee (${newFee.currency} ${(newFee.cents / 100).toFixed(2)}); automated fee delta withheld pending FX review.`,
+    );
+    proposedFlatFeeCents = null;
+    proposedFlatFeeCurrency = newFee.currency;
+  } else if (newFeeCents !== null && newFeeCents > 0) {
     if (oldFeeCents === null) {
       proposedFlatFeeCents = newFeeCents;
     } else if (newFeeCents > oldFeeCents) {
@@ -378,9 +452,32 @@ export function classifyClauseChange(
       );
     }
   } else if (oldFeeCents !== null && oldFeeCents > 0) {
+    const oldCurrNote =
+      expectedCurrency && oldFee?.currency && oldFee.currency !== expectedCurrency
+        ? `${oldFee.currency} `
+        : '';
     feeReviewNotes.push(
-      `Baseline explicit fee of ${(oldFeeCents / 100).toFixed(2)} was removed or waived; verify credit or BoQ reduction manually.`,
+      `Baseline explicit fee of ${oldCurrNote}${(oldFeeCents / 100).toFixed(2)} was removed or waived; verify credit or BoQ reduction manually.`,
     );
+  }
+
+  if (expectedCurrency) {
+    const mismatchedCurrencies = newFeeCurrencies.filter((cur) => cur !== expectedCurrency);
+    if (mismatchedCurrencies.length > 0 && proposedFlatFeeCents !== null && proposedFlatFeeCents > 0) {
+      if (!proposedFlatFeeCurrency || proposedFlatFeeCurrency === expectedCurrency) {
+        proposedFlatFeeCurrency = mismatchedCurrencies[0]!;
+      }
+      feeReviewNotes.push(
+        `Currency mismatch: clause states an explicit fee in ${mismatchedCurrencies.join('/')} (${(proposedFlatFeeCents / 100).toFixed(2)}), while tender currency is ${expectedCurrency}. Automated fee application withheld pending FX conversion.`,
+      );
+    } else if (mismatchedCurrencies.length > 0 && newFeeCents !== null && newFeeCents > 0) {
+      const alreadyReported = feeReviewNotes.some((n) => /Currency mismatch/.test(n));
+      if (!alreadyReported) {
+        feeReviewNotes.push(
+          `Currency mismatch: clause references ${mismatchedCurrencies.join('/')} while tender currency is ${expectedCurrency}. Confirm FX conversion manually.`,
+        );
+      }
+    }
   }
 
   const appendCombinedSummary = (base: string, includeQtyNote: boolean, includeFeeNote: boolean): string => {
@@ -389,31 +486,100 @@ export function classifyClauseChange(
       extras.push(`Quantity also updated from ${oldQty.raw} to ${newQty.raw}.`);
     }
     if (includeFeeNote && proposedFlatFeeCents !== null && proposedFlatFeeCents > 0) {
-      extras.push(`Incremental explicit fee of ${(proposedFlatFeeCents / 100).toFixed(2)} detected.`);
+      const currPrefix = proposedFlatFeeCurrency ? `${proposedFlatFeeCurrency} ` : '';
+      extras.push(`Incremental explicit fee of ${currPrefix}${(proposedFlatFeeCents / 100).toFixed(2)} detected.`);
     }
     return extras.length > 0 ? `${base} ${extras.join(' ')}` : base;
   };
 
   const reviewReasons: string[] = [];
 
-  if (oldUnit && newUnit && oldUnit.packSize !== newUnit.packSize) {
-    const factor = Number((newUnit.packSize / oldUnit.packSize).toFixed(3));
+  if (
+    oldUnit &&
+    newUnit &&
+    (oldUnit.unrepresentable ||
+      newUnit.unrepresentable ||
+      oldUnit.packSize === null ||
+      newUnit.packSize === null)
+  ) {
+    const unitAmbiguity = [
+      ...detectAmbiguityReasons(normNew, 'unit_flip'),
+      ...feeReviewNotes,
+      'Unit pack size is zero or exceeds safe integer precision; automated multiplier withheld pending explicit manual review.',
+    ];
+    return {
+      changeType: 'unit_flip',
+      severity: 'critical',
+      confidence: 0.98,
+      multiplierFactor: null,
+      multiplierRatio: null,
+      proposedQtyMilli,
+      proposedFlatFeeCents,
+      proposedFlatFeeCurrency,
+      proposedUnitLabel: newUnit.label,
+      oldValueLabel: oldUnit.label,
+      newValueLabel: newUnit.label,
+      summary: appendCombinedSummary(
+        `Pricing unit basis shifted from "${oldUnit.label}" to "${newUnit.label}" (manual multiplier review required).`,
+        true,
+        true,
+      ),
+      reviewReasons: unitAmbiguity,
+    };
+  }
+
+  if (oldUnit && newUnit && oldUnit.packSize !== null && newUnit.packSize !== null && oldUnit.packSize !== newUnit.packSize) {
+    const ratio = reducePositiveRatio(BigInt(newUnit.packSize), BigInt(oldUnit.packSize));
+    if (!ratio) {
+      const unitAmbiguity = [
+        ...detectAmbiguityReasons(normNew, 'unit_flip'),
+        ...feeReviewNotes,
+        'Unit-flip ratio cannot be represented safely as reduced integers; automated multiplier withheld pending explicit manual review.',
+      ];
+      return {
+        changeType: 'unit_flip',
+        severity: 'critical',
+        confidence: 0.98,
+        multiplierFactor: null,
+        multiplierRatio: null,
+        proposedQtyMilli,
+        proposedFlatFeeCents,
+        proposedFlatFeeCurrency,
+        proposedUnitLabel: newUnit.label,
+        oldValueLabel: oldUnit.label,
+        newValueLabel: newUnit.label,
+        summary: appendCombinedSummary(
+          `Pricing unit basis shifted from "${oldUnit.label}" to "${newUnit.label}" (manual multiplier review required).`,
+          true,
+          true,
+        ),
+        reviewReasons: unitAmbiguity,
+      };
+    }
+    const factor = ratio.numerator / ratio.denominator;
+    const ratioLabel = formatMultiplierLabel(ratio, factor);
     const unitAmbiguity = [...detectAmbiguityReasons(normNew, 'unit_flip'), ...feeReviewNotes];
-    if (factor >= 10) {
-      unitAmbiguity.push(`Large unit-basis swing (${factor}x). Confirm whether agency quantity represents old or new pack unit.`);
+    const largeUpSwing = BigInt(ratio.numerator) >= 10n * BigInt(ratio.denominator);
+    const largeDownSwing = BigInt(ratio.denominator) >= 10n * BigInt(ratio.numerator);
+    if (largeUpSwing || largeDownSwing) {
+      unitAmbiguity.push(
+        `Large unit-basis swing (${ratioLabel}x). Confirm whether agency quantity represents old or new pack unit.`,
+      );
     }
     return {
       changeType: 'unit_flip',
       severity: 'critical',
       confidence: 0.98,
       multiplierFactor: factor,
+      multiplierRatio: ratio,
       proposedQtyMilli,
       proposedFlatFeeCents,
+      proposedFlatFeeCurrency,
       proposedUnitLabel: newUnit.label,
       oldValueLabel: oldUnit.label,
       newValueLabel: newUnit.label,
       summary: appendCombinedSummary(
-        `Pricing unit basis shifted from "${oldUnit.label}" to "${newUnit.label}" (${factor}x multiplier).`,
+        `Pricing unit basis shifted from "${oldUnit.label}" to "${newUnit.label}" (${ratioLabel}x multiplier).`,
         true,
         true,
       ),
@@ -441,8 +607,10 @@ export function classifyClauseChange(
       severity: 'critical',
       confidence: 0.96,
       multiplierFactor: null,
+      multiplierRatio: null,
       proposedQtyMilli,
       proposedFlatFeeCents,
+      proposedFlatFeeCurrency,
       proposedUnitLabel: null,
       oldValueLabel: oldDur ? `Optional (${oldDur})` : 'Optional / waived',
       newValueLabel: newDur ? `Mandatory (${newDur})` : 'Mandatory',
@@ -470,8 +638,10 @@ export function classifyClauseChange(
       severity: 'high',
       confidence: 0.87,
       multiplierFactor: null,
+      multiplierRatio: null,
       proposedQtyMilli,
       proposedFlatFeeCents,
+      proposedFlatFeeCurrency,
       proposedUnitLabel: null,
       oldValueLabel: oldTermMatch ? oldTermMatch[0].trim() : 'Baseline delivery terms',
       newValueLabel: newTermMatch ? newTermMatch[0].trim() : 'Amended freight/delivery terms',
@@ -491,8 +661,10 @@ export function classifyClauseChange(
       severity: 'high',
       confidence: 0.95,
       multiplierFactor: null,
+      multiplierRatio: null,
       proposedQtyMilli,
       proposedFlatFeeCents,
+      proposedFlatFeeCurrency,
       proposedUnitLabel: null,
       oldValueLabel: oldQty.unitHint ? `${oldQty.raw} ${oldQty.unitHint}` : oldQty.raw,
       newValueLabel: newQty.unitHint ? `${newQty.raw} ${newQty.unitHint}` : newQty.raw,
@@ -514,8 +686,10 @@ export function classifyClauseChange(
       severity: 'high',
       confidence: 0.91,
       multiplierFactor: null,
+      multiplierRatio: null,
       proposedQtyMilli,
       proposedFlatFeeCents,
+      proposedFlatFeeCurrency,
       proposedUnitLabel: null,
       oldValueLabel: oldStandards.length > 0 ? oldStandards.join(', ') : 'No edition specified',
       newValueLabel: newStandards.join(', '),
@@ -542,8 +716,10 @@ export function classifyClauseChange(
       severity: 'medium',
       confidence: 0.9,
       multiplierFactor: null,
+      multiplierRatio: null,
       proposedQtyMilli,
       proposedFlatFeeCents,
+      proposedFlatFeeCurrency,
       proposedUnitLabel: null,
       oldValueLabel: oldLbl,
       newValueLabel: newLbl,
@@ -565,8 +741,10 @@ export function classifyClauseChange(
       severity: 'medium',
       confidence: 0.92,
       multiplierFactor: null,
+      multiplierRatio: null,
       proposedQtyMilli,
       proposedFlatFeeCents,
+      proposedFlatFeeCurrency,
       proposedUnitLabel: null,
       oldValueLabel: oldDur,
       newValueLabel: newDur,
@@ -585,8 +763,10 @@ export function classifyClauseChange(
     severity: reviewReasons.length > 0 ? 'medium' : 'low',
     confidence: 0.78,
     multiplierFactor: null,
+    multiplierRatio: null,
     proposedQtyMilli,
     proposedFlatFeeCents,
+    proposedFlatFeeCurrency,
     proposedUnitLabel: null,
     oldValueLabel: 'Baseline wording',
     newValueLabel: 'Amended wording',

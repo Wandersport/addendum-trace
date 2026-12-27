@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { TENDER_CASES, getCaseById } from './engine/cases.ts';
 import {
   buildBidRevisionBriefPayload,
@@ -117,17 +117,6 @@ function buildInitialStore(): Record<string, CaseWorkspaceState> {
   return store;
 }
 
-function buildInitialLastValidMap(store: Record<string, CaseWorkspaceState>): Record<string, TraceResult> {
-  const map: Record<string, TraceResult> = {};
-  for (const [id, state] of Object.entries(store)) {
-    const res = traceTender(buildTraceRequestFromDraft(state.draft, EMPTY_FIXTURES, {}));
-    if (res.lines.length > 0 && res.csvErrors.length === 0) {
-      map[id] = res;
-    }
-  }
-  return map;
-}
-
 function buildTraceRequestFromDraft(
   draft: EditableCaseDraft,
   fixtures: ExternalStandardEvidence[],
@@ -201,9 +190,6 @@ function buildTraceRequest(
 export function App() {
   const [activeCaseId, setActiveCaseId] = useState<string>(TENDER_CASES[0]!.id);
   const [store, setStore] = useState<Record<string, CaseWorkspaceState>>(buildInitialStore);
-  const [lastValidByCase, setLastValidByCase] = useState<Record<string, TraceResult>>(() =>
-    buildInitialLastValidMap(buildInitialStore()),
-  );
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('diff');
   const [findingFilter, setFindingFilter] = useState<FindingFilter>('all');
   const [findingQuery, setFindingQuery] = useState('');
@@ -262,26 +248,8 @@ export function App() {
     [activeState, activeFixtures],
   );
 
-  const scheduleFailedEmpty = localTrace.csvErrors.length > 0 && localTrace.lines.length === 0;
-  const lastValidForCase = lastValidByCase[activeCaseId] ?? null;
-  const showingLastValidFallback =
-    !activeState.serverResult && scheduleFailedEmpty && lastValidForCase !== null;
-
-  useEffect(() => {
-    if (!scheduleFailedEmpty && localTrace.csvErrors.length === 0 && localTrace.lines.length > 0) {
-      setLastValidByCase((prev) =>
-        prev[activeCaseId] === localTrace
-          ? prev
-          : {
-              ...prev,
-              [activeCaseId]: localTrace,
-            },
-      );
-    }
-  }, [activeCaseId, localTrace, scheduleFailedEmpty]);
-
-  const activeTrace =
-    activeState.serverResult ?? (showingLastValidFallback ? lastValidForCase : localTrace);
+  // Keep document digests and Clause Diff findings live even when the cost schedule has validation errors.
+  const activeTrace = activeState.serverResult ?? localTrace;
   const serverActive = Boolean(activeState.serverResult);
   const liveCsvErrors = activeState.serverResult ? activeState.serverResult.csvErrors : localTrace.csvErrors;
   const hasInvalidSchedule =
@@ -427,11 +395,6 @@ export function App() {
       lastServerUrl: null,
       serverStale: false,
     }));
-    setLastValidByCase((prev) => {
-      const next = { ...prev };
-      delete next[CUSTOM_CASE_ID];
-      return next;
-    });
     setSelectedFindingId(null);
     setSelectedLineId(null);
     setExportNotice('Cleared custom inputs.');
@@ -497,7 +460,12 @@ export function App() {
       setExportNotice(`HTML export blocked. ${scheduleBlockedMessage}`);
       return;
     }
-    const payload = buildBidRevisionBriefPayload(activeTrace, activeState.reviewDecisions);
+    const payload = buildBidRevisionBriefPayload(
+      activeTrace,
+      activeState.reviewDecisions,
+      undefined,
+      activeState.lineAdjustments,
+    );
     const html = renderBidRevisionBriefHtml(payload);
     const filename = `addendum-trace-${safeFileSlug(activeTrace.referenceCode)}.html`;
     downloadTextFile(filename, html, 'text/html;charset=utf-8');
@@ -509,7 +477,12 @@ export function App() {
       setExportNotice(`JSON export blocked. ${scheduleBlockedMessage}`);
       return;
     }
-    const payload = buildBidRevisionBriefPayload(activeTrace, activeState.reviewDecisions);
+    const payload = buildBidRevisionBriefPayload(
+      activeTrace,
+      activeState.reviewDecisions,
+      undefined,
+      activeState.lineAdjustments,
+    );
     const json = renderBidRevisionBriefJson(payload);
     const filename = `addendum-trace-${safeFileSlug(activeTrace.referenceCode)}.json`;
     downloadTextFile(filename, json, 'application/json;charset=utf-8');
@@ -896,63 +869,78 @@ export function App() {
           </div>
         )}
 
-        {showingLastValidFallback && (
+        {hasInvalidSchedule && (
           <div className="upload-alert upload-alert-error" role="alert">
-            <strong>Showing last valid results.</strong> HTML/JSON export and server trace dispatch are blocked until resolved. Current cost schedule has {liveCsvErrors.length} error(s):{' '}
-            {liveCsvErrors[0]?.message}{' '}
-            <button
-              type="button"
-              className="btn-link"
-              onClick={() => setActiveTab('sources')}
-            >
-              Fix in Edit Sources & CSV
-            </button>
-          </div>
-        )}
-
-        {!showingLastValidFallback && hasInvalidSchedule && (
-          <div className="review-notes-box" role="alert" style={{ marginBottom: '12px', marginTop: 0 }}>
-            <h4>
+            <strong>
               {liveCsvErrors.length > 0
-                ? `Cost schedule parse issues (${liveCsvErrors.length})`
-                : 'Cost schedule has zero valid rows'}
-            </h4>
-            <p style={{ margin: 0, fontSize: '12.5px' }}>
-              {liveCsvErrors.length > 0
-                ? `${liveCsvErrors[0]?.message} `
-                : 'Add at least one valid row. '}
-              HTML/JSON export and server trace dispatch are blocked until resolved in the Edit Sources & CSV tab.
-            </p>
+                ? `Cost schedule validation failed (${liveCsvErrors.length} issue${liveCsvErrors.length === 1 ? '' : 's'}).`
+                : 'Cost schedule has zero valid rows.'}
+            </strong>{' '}
+            {liveCsvErrors.length > 0
+              ? `${liveCsvErrors[0]?.message} `
+              : 'Add at least one valid row. '}
+            Document digests and Clause Diff stay live; monetary totals, cost chart, HTML/JSON exports, and server dispatch are blocked until resolved.{' '}
+            {activeTab !== 'sources' && (
+              <button
+                type="button"
+                className="btn-link"
+                onClick={() => setActiveTab('sources')}
+              >
+                Fix in Edit Sources & CSV
+              </button>
+            )}
           </div>
         )}
 
         <section className="kpi-strip" aria-label="Recost summary metrics">
           <div className="kpi-cell">
             <div className="kpi-label">Baseline Cost</div>
-            <div className="kpi-value">{formatCents(s.baselineCostCents, c)}</div>
-            <div className="kpi-sub">Bid ex-tax {formatCents(s.baselineBidExTaxCents, c)}</div>
+            <div className={`kpi-value ${hasInvalidSchedule ? 'tone-neg' : ''}`}>
+              {hasInvalidSchedule ? 'Unavailable' : formatCents(s.baselineCostCents, c)}
+            </div>
+            <div className="kpi-sub">
+              {hasInvalidSchedule
+                ? 'Schedule invalid'
+                : `Bid ex-tax ${formatCents(s.baselineBidExTaxCents, c)}`}
+            </div>
           </div>
           <div className="kpi-cell">
             <div className="kpi-label">Revised Cost</div>
-            <div className="kpi-value">{formatCents(s.revisedCostCents, c)}</div>
-            <div className={`kpi-sub ${s.costDeltaCents > 0 ? 'tone-neg' : 'tone-pos'}`}>
-              Delta {formatCents(s.costDeltaCents, c, true)}
+            <div className={`kpi-value ${hasInvalidSchedule ? 'tone-neg' : ''}`}>
+              {hasInvalidSchedule ? 'Unavailable' : formatCents(s.revisedCostCents, c)}
+            </div>
+            <div
+              className={`kpi-sub ${hasInvalidSchedule ? 'tone-neg' : s.costDeltaCents > 0 ? 'tone-neg' : 'tone-pos'}`}
+            >
+              {hasInvalidSchedule
+                ? liveCsvErrors.length > 0
+                  ? `Fix ${liveCsvErrors.length} error(s)`
+                  : 'Add valid rows'
+                : `Delta ${formatCents(s.costDeltaCents, c, true)}`}
             </div>
           </div>
           <div className="kpi-cell">
             <div className="kpi-label">Unrepriced Margin</div>
-            <div className={`kpi-value ${s.revisedMarginBps < 0 ? 'tone-neg' : ''}`}>
-              {formatBps(s.revisedMarginBps)}
+            <div
+              className={`kpi-value ${hasInvalidSchedule || s.revisedMarginBps < 0 ? 'tone-neg' : ''}`}
+            >
+              {hasInvalidSchedule ? 'Unavailable' : formatBps(s.revisedMarginBps)}
             </div>
-            <div className={`kpi-sub ${s.marginDriftBps < 0 ? 'tone-neg' : 'tone-pos'}`}>
-              Drift {formatBps(s.marginDriftBps, true)}
+            <div
+              className={`kpi-sub ${hasInvalidSchedule ? 'tone-warn' : s.marginDriftBps < 0 ? 'tone-neg' : 'tone-pos'}`}
+            >
+              {hasInvalidSchedule ? 'Totals withheld' : `Drift ${formatBps(s.marginDriftBps, true)}`}
             </div>
           </div>
           <div className="kpi-cell">
             <div className="kpi-label">Target Margin Bid</div>
-            <div className="kpi-value">{formatCents(s.targetMarginBidExTaxCents, c)}</div>
+            <div className={`kpi-value ${hasInvalidSchedule ? 'tone-neg' : ''}`}>
+              {hasInvalidSchedule ? 'Unavailable' : formatCents(s.targetMarginBidExTaxCents, c)}
+            </div>
             <div className="kpi-sub">
-              {formatBps(s.targetMarginBps)} ({formatCents(s.targetMarginDeltaVsBaselineBidCents, c, true)})
+              {hasInvalidSchedule
+                ? 'Totals withheld'
+                : `${formatBps(s.targetMarginBps)} (${formatCents(s.targetMarginDeltaVsBaselineBidCents, c, true)})`}
             </div>
           </div>
           <div className="kpi-cell">
@@ -1105,7 +1093,10 @@ export function App() {
                           <span className={`pill sev-${finding.severity}`}>{finding.severity}</span>
                           <strong className="mono">{finding.clauseId}</strong>
                           {finding.hasChainedOverride && <span className="pill chained">Chained</span>}
-                          {finding.status === 'needs_review' && (
+                          {finding.decisionStale && (
+                            <span className="pill status-needs_review">Stale</span>
+                          )}
+                          {finding.status === 'needs_review' && !finding.decisionStale && (
                             <span className="pill status-needs_review">Review</span>
                           )}
                         </div>
@@ -1117,7 +1108,9 @@ export function App() {
                           <span className={spansOk ? 'span-ok' : 'span-bad'}>
                             {finding.linkedLineIds.length > 0
                               ? finding.linkedLineIds.join(', ')
-                              : 'Unlinked'}
+                              : hasInvalidSchedule
+                                ? 'Schedule err'
+                                : 'Unlinked'}
                           </span>
                         </div>
                       </button>
@@ -1141,10 +1134,13 @@ export function App() {
                     selectedFinding.proposedMultiplierFactor ?? 'none',
                     selectedFinding.proposedQuantityMilli ?? 'none',
                     selectedFinding.proposedFlatFeeCents ?? 'none',
+                    selectedFinding.sourceHash ?? 'nohash',
+                    selectedFinding.decisionStale ? 'stale' : 'fresh',
                     JSON.stringify(activeState.reviewDecisions[selectedFinding.findingId] ?? null),
                   ].join(':')}
                   finding={selectedFinding}
                   decision={activeState.reviewDecisions[selectedFinding.findingId]}
+                  scheduleInvalid={hasInvalidSchedule}
                   onSaveDecision={handleSaveDecision}
                   onClearDecision={handleClearDecision}
                   onJumpToLine={handleJumpToLine}
@@ -1171,6 +1167,10 @@ export function App() {
                 applyLocalMutation((prev) => ({ ...prev, targetMarginBps: next }))
               }
               lineAdjustments={activeState.lineAdjustments}
+              scheduleInvalid={hasInvalidSchedule}
+              csvErrorsCount={liveCsvErrors.length}
+              csvFirstError={liveCsvErrors[0]?.message}
+              onOpenSources={() => setActiveTab('sources')}
               onSaveLineAdjustment={handleSaveLineAdjustment}
               onClearLineAdjustment={handleClearLineAdjustment}
               onJumpToFinding={handleJumpToFinding}
@@ -1274,11 +1274,13 @@ export function App() {
                             )}
                           </td>
                           <td
-                            className={`num ${risk.financialExposureCents > 0 ? 'tone-neg' : risk.financialExposureCents < 0 ? 'tone-pos' : ''}`}
+                            className={`num ${hasInvalidSchedule ? 'tone-warn' : risk.financialExposureCents > 0 ? 'tone-neg' : risk.financialExposureCents < 0 ? 'tone-pos' : ''}`}
                           >
-                            {risk.financialExposureCents === 0
-                              ? 'Unquantified'
-                              : formatCents(risk.financialExposureCents, c, true)}
+                            {hasInvalidSchedule
+                              ? 'Unavailable'
+                              : risk.financialExposureCents === 0
+                                ? 'Unquantified'
+                                : formatCents(risk.financialExposureCents, c, true)}
                           </td>
                           <td>
                             <span
@@ -1396,7 +1398,7 @@ export function App() {
               documents={localTrace.documents}
               csvErrors={liveCsvErrors}
               isCustomMode={isCustomMode}
-              showingLastValidFallback={showingLastValidFallback}
+              scheduleInvalid={hasInvalidSchedule}
               onChangeDraft={(nextDraft) =>
                 applyLocalMutation((prev) => ({
                   ...prev,

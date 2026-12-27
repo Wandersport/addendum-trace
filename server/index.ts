@@ -300,6 +300,30 @@ function validateDocument(
   };
 }
 
+function validateRationalRatio(
+  raw: unknown,
+  label: string,
+): { ok: true; value: { numerator: number; denominator: number } } | { ok: false; error: string } {
+  if (!isPlainObject(raw)) {
+    return { ok: false, error: `${label} must be an object with positive integer numerator and denominator.` };
+  }
+  const num = raw['numerator'];
+  const den = raw['denominator'];
+  if (
+    typeof num !== 'number' ||
+    typeof den !== 'number' ||
+    !Number.isSafeInteger(num) ||
+    !Number.isSafeInteger(den) ||
+    num <= 0 ||
+    den <= 0 ||
+    num > MAX_NUMERIC_AMOUNT ||
+    den > MAX_NUMERIC_AMOUNT
+  ) {
+    return { ok: false, error: `${label} numerator and denominator must be positive integers up to ${MAX_NUMERIC_AMOUNT}.` };
+  }
+  return { ok: true, value: { numerator: num, denominator: den } };
+}
+
 function validateReviewDecisions(
   raw: unknown,
 ): { ok: true; value: Record<string, ReviewDecision> | undefined } | { ok: false; error: string } {
@@ -350,6 +374,22 @@ function validateReviewDecisions(
       }
       decision.overrideMultiplierFactor = m;
     }
+    if (item['overrideMultiplierRatio'] !== undefined) {
+      const ratioCheck = validateRationalRatio(
+        item['overrideMultiplierRatio'],
+        `reviewDecisions["${key}"].overrideMultiplierRatio`,
+      );
+      if (!ratioCheck.ok) {
+        return ratioCheck;
+      }
+      decision.overrideMultiplierRatio = ratioCheck.value;
+    }
+    if (item['basisHash'] !== undefined) {
+      if (!isBoundedString(item['basisHash'], 1, 128)) {
+        return { ok: false, error: `reviewDecisions["${key}"].basisHash must be a string up to 128 characters.` };
+      }
+      decision.basisHash = item['basisHash'];
+    }
     if (item['overrideQtyMilli'] !== undefined) {
       const q = item['overrideQtyMilli'];
       if (typeof q !== 'number' || !Number.isInteger(q) || q < 0 || q > MAX_NUMERIC_AMOUNT) {
@@ -399,6 +439,22 @@ function validateLineAdjustments(
         return { ok: false, error: `lineAdjustments["${key}"].multiplierFactor must be a number in (0, 10000].` };
       }
       adj.multiplierFactor = m;
+    }
+    if (item['multiplierRatio'] !== undefined) {
+      const ratioCheck = validateRationalRatio(
+        item['multiplierRatio'],
+        `lineAdjustments["${key}"].multiplierRatio`,
+      );
+      if (!ratioCheck.ok) {
+        return ratioCheck;
+      }
+      adj.multiplierRatio = ratioCheck.value;
+    }
+    if (item['basisHash'] !== undefined) {
+      if (!isBoundedString(item['basisHash'], 1, 128)) {
+        return { ok: false, error: `lineAdjustments["${key}"].basisHash must be a string up to 128 characters.` };
+      }
+      adj.basisHash = item['basisHash'];
     }
     if (item['revisedQtyMilli'] !== undefined) {
       const q = item['revisedQtyMilli'];
@@ -834,6 +890,20 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
         }
 
         const baseResult = traceTender(payload);
+        if (
+          (payload.useNebius === true || payload.lookupStandards === true) &&
+          baseResult.csvErrors.length > 0
+        ) {
+          sendJson(
+            res,
+            400,
+            {
+              error: `Cannot dispatch provider calls with invalid or overflowing schedule (${baseResult.csvErrors.length} error(s)): ${baseResult.csvErrors[0]?.message ?? 'calculation error'}`,
+            },
+            allowOrigin,
+          );
+          return;
+        }
         const boqLineIds = parsedBoq.lines.map((line) => line.lineId);
 
         const integration: IntegrationReport = {

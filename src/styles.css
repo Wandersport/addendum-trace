@@ -1803,3 +1803,39 @@ select {
     padding: 6px 10px;
   }
 }
+
+@media (max-width: 720px), (pointer: coarse) {
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 6px 12px;
+  }
+  .inline-link-btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 6px 10px;
+  }
+  .btn-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 6px 4px;
+  }
+  .field input,
+  .field select {
+    min-height: 40px;
+  }
+  .margin-slider {
+    min-height: 36px;
+  }
+  .checkbox-label {
+    min-height: 40px;
+  }
+  .checkbox-label input[type='checkbox'] {
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+  }
+}

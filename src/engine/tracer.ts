@@ -1,23 +1,32 @@
 import { parseBoqSchedule } from './import.ts';
 import { classifyClauseChange, diffTokens, extractStandards, normalizeNewlines } from './diff.ts';
 import {
-  applyBpsCents,
-  bidForTargetMarginCents,
-  computeMarginBps,
+  applyBpsCentsBigInt,
+  assertSafeBigInt,
+  bidForTargetMarginCentsBigInt,
+  computeMarginBpsBigInt,
+  formatCents,
+  formatMultiplierLabel,
   formatQtyMilli,
-  lineAmountCents,
+  isValidPositiveRatio,
+  lineAmountCentsBigInt,
+  lineAmountCentsByRatioBigInt,
 } from './money.ts';
 import { indexDocument, locateVerifiedQuoteSpan } from './parser.ts';
 import type { IndexedDocument, ParsedClause } from './parser.ts';
-import { verifyUnicodeSpan } from './sha256.ts';
+import { sha256Hex, verifyUnicodeSpan } from './sha256.ts';
 import type {
+  BoqLineAdjustment,
   BoqLineInput,
   ClauseChangeStep,
   ClauseFinding,
+  CurrencyCode,
   ExternalAiFindingInput,
   ExternalStandardEvidence,
   IntegrationReport,
+  RationalFactor,
   RecostLineResult,
+  ReviewDecision,
   RiskItem,
   SeverityLevel,
   SpanValidationReport,
@@ -37,6 +46,106 @@ function maxSeverity(a: SeverityLevel | null, b: SeverityLevel): SeverityLevel {
     return b;
   }
   return SEVERITY_RANK[b] > SEVERITY_RANK[a] ? b : a;
+}
+
+function computeFindingSourceHash(
+  finding: {
+    findingId: string;
+    clauseId: string;
+    changeType: ClauseFinding['changeType'];
+    oldSpan: ClauseFinding['oldSpan'];
+    newSpan: ClauseFinding['newSpan'];
+    proposedMultiplierFactor: number | null;
+    proposedMultiplierRatio?: RationalFactor | null;
+    proposedQuantityMilli: number | null;
+    proposedFlatFeeCents: number | null;
+    proposedFlatFeeCurrency?: CurrencyCode | null;
+    chain: ClauseChangeStep[];
+    linkedLineIds: string[];
+  },
+  currency: CurrencyCode,
+): string {
+  return sha256Hex(
+    JSON.stringify({
+      findingId: finding.findingId,
+      clauseId: finding.clauseId,
+      changeType: finding.changeType,
+      currency,
+      oldQuote: finding.oldSpan.quote,
+      newQuote: finding.newSpan.quote,
+      proposedMultiplierFactor: finding.proposedMultiplierFactor,
+      proposedMultiplierRatio: finding.proposedMultiplierRatio ?? null,
+      proposedQuantityMilli: finding.proposedQuantityMilli,
+      proposedFlatFeeCents: finding.proposedFlatFeeCents,
+      proposedFlatFeeCurrency: finding.proposedFlatFeeCurrency ?? null,
+      chain: finding.chain.map((step) => ({
+        addendumSeq: step.addendumSeq,
+        action: step.action,
+        oldQuote: step.oldSpan.quote,
+        newQuote: step.newSpan.quote,
+      })),
+      linkedLineIds: [...finding.linkedLineIds].sort(),
+    }),
+  );
+}
+
+function computeLineSourceHash(
+  line: BoqLineInput,
+  linked: ClauseFinding[],
+  currency: CurrencyCode,
+): string {
+  return sha256Hex(
+    JSON.stringify({
+      lineId: line.lineId,
+      clauseRef: line.clauseRef,
+      unit: line.unit,
+      qtyMilli: line.qtyMilli,
+      unitCostCents: line.unitCostCents,
+      unitPriceCents: line.unitPriceCents,
+      taxBps: line.taxBps,
+      shippingFlag: line.shippingFlag,
+      currency,
+      linked: [...linked]
+        .sort((a, b) => a.findingId.localeCompare(b.findingId))
+        .map((f) => ({ findingId: f.findingId, sourceHash: f.sourceHash ?? '' })),
+    }),
+  );
+}
+
+function isDecisionStaleForFinding(
+  finding: ClauseFinding,
+  decision: ReviewDecision | undefined,
+): boolean {
+  return Boolean(
+    decision &&
+      decision.basisHash !== undefined &&
+      finding.sourceHash !== undefined &&
+      decision.basisHash !== finding.sourceHash,
+  );
+}
+
+function isAdjustmentStaleForLine(
+  lineSourceHash: string,
+  adjustment: BoqLineAdjustment | undefined,
+): boolean {
+  return Boolean(
+    adjustment &&
+      adjustment.basisHash !== undefined &&
+      adjustment.basisHash !== lineSourceHash,
+  );
+}
+
+function hasFeeCurrencyMismatch(finding: ClauseFinding, currency: CurrencyCode): boolean {
+  return Boolean(
+    finding.proposedFlatFeeCurrency &&
+      finding.proposedFlatFeeCurrency !== currency &&
+      finding.proposedFlatFeeCents !== null &&
+      finding.proposedFlatFeeCents > 0,
+  );
+}
+
+function formatRatioMultiplier(ratio: RationalFactor | null | undefined, factor: number): string {
+  return `${formatMultiplierLabel(ratio, factor)}x`;
 }
 
 const KEYWORD_STOPWORDS = new Set([
@@ -402,7 +511,12 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       const isLast = i === totalSteps - 1;
       const oldText = step.priorClause?.text ?? baseClause?.text ?? '';
       const newText = step.clause.text;
-      const cls = classifyClauseChange(oldText, newText, step.clause.isFootnote || Boolean(baseClause?.isFootnote));
+      const cls = classifyClauseChange(
+        oldText,
+        newText,
+        step.clause.isFootnote || Boolean(baseClause?.isFootnote),
+        request.currency,
+      );
       const stdCodes = extractStandards(newText);
       recordStandardCodes(stdCodes, targetClauseId);
 
@@ -449,8 +563,10 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
         newValueLabel: cls.newValueLabel,
         summary: cls.summary,
         multiplierFactor: cls.multiplierFactor,
+        multiplierRatio: cls.multiplierRatio ?? null,
         quantityOverrideMilli: cls.proposedQtyMilli,
         flatFeeCents: cls.proposedFlatFeeCents,
+        flatFeeCurrency: cls.proposedFlatFeeCurrency ?? null,
         revertAttribute: step.clause.revertAttribute,
         externalStandardCodes: stdCodes,
         notes: cls.reviewReasons,
@@ -477,6 +593,7 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       effectiveOldText,
       effectiveNewText,
       effectiveStepEntry.clause.isFootnote || Boolean(baseClause?.isFootnote),
+      request.currency,
     );
     const finalClassification = isRevertedToBaseline
       ? {
@@ -484,8 +601,10 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
           severity: 'low' as const,
           confidence: 1,
           multiplierFactor: null,
+          multiplierRatio: null,
           proposedQtyMilli: null,
           proposedFlatFeeCents: null,
+          proposedFlatFeeCurrency: null,
           proposedUnitLabel: null,
           oldValueLabel: 'Baseline wording',
           newValueLabel: 'Reverted to baseline',
@@ -506,8 +625,10 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
               severity:
                 rawClassification.severity === 'low' ? ('medium' as const) : rawClassification.severity,
               multiplierFactor: null,
+              multiplierRatio: null,
               proposedQtyMilli: null,
               proposedFlatFeeCents: null,
+              proposedFlatFeeCurrency: null,
               proposedUnitLabel: null,
               oldValueLabel: 'No linked baseline clause',
               newValueLabel: 'Unbracketed addendum text',
@@ -557,13 +678,63 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
         (finalClassification.proposedFlatFeeCents !== null && finalClassification.proposedFlatFeeCents > 0));
 
     const reviewReasons = [...finalClassification.reviewReasons];
+    const isMultiLineFee =
+      !isUnstructured &&
+      finalClassification.proposedFlatFeeCents !== null &&
+      finalClassification.proposedFlatFeeCents > 0 &&
+      linkedLineIds.length > 1;
+    const isMultiLineQty =
+      !isUnstructured &&
+      finalClassification.proposedQtyMilli !== null &&
+      linkedLineIds.length > 1;
+    const isMultiLineMult =
+      !isUnstructured &&
+      finalClassification.multiplierFactor !== null &&
+      finalClassification.multiplierFactor !== 1 &&
+      linkedLineIds.length > 1;
+    const feeCurrencyMismatch =
+      Boolean(
+        finalClassification.proposedFlatFeeCurrency &&
+          finalClassification.proposedFlatFeeCurrency !== request.currency &&
+          (finalClassification.proposedFlatFeeCents ?? 0) > 0,
+      );
+
+    if (isMultiLineFee) {
+      const feeCurr = finalClassification.proposedFlatFeeCurrency ?? request.currency;
+      reviewReasons.push(
+        `Flat fee (${formatCents(finalClassification.proposedFlatFeeCents!, feeCurr)}) is linked to ${linkedLineIds.length} BoQ lines (${linkedLineIds.join(', ')}); not auto-applied to avoid duplicating the amount. Allocate per line in BoQ Recost & Margin.`,
+      );
+    }
+    if (isMultiLineQty) {
+      const qtyDisplay =
+        finalClassification.changeType === 'quantity_change'
+          ? finalClassification.newValueLabel
+          : formatQtyMilli(finalClassification.proposedQtyMilli!);
+      reviewReasons.push(
+        `Quantity update (${qtyDisplay}) is linked to ${linkedLineIds.length} BoQ lines (${linkedLineIds.join(', ')}); not auto-applied to avoid misapplying one clause quantity across multiple lines. Update affected lines manually in BoQ Recost & Margin.`,
+      );
+    }
+    if (isMultiLineMult) {
+      const multLabel = formatRatioMultiplier(
+        finalClassification.multiplierRatio ?? null,
+        finalClassification.multiplierFactor!,
+      );
+      reviewReasons.push(
+        `Unit-basis multiplier (${multLabel}) is linked to ${linkedLineIds.length} BoQ lines (${linkedLineIds.join(', ')}); not auto-applied because linked lines may use different units. Confirm per line in BoQ Recost & Margin.`,
+      );
+    }
+
     if (!isUnstructured && !hasDeterministicPricing && reviewReasons.length === 0) {
       reviewReasons.push(
         `No deterministic pricing rule applies to this ${finalClassification.changeType.replace(/_/g, ' ')}; verify cost impact manually.`,
       );
     }
     if (linkedLineIds.length === 0 && !isRevertedToBaseline) {
-      reviewReasons.push('No BoQ cost line matched automatically; assign or confirm no cost impact.');
+      reviewReasons.push(
+        csvErrors.length > 0
+          ? 'Cost schedule has validation errors; BoQ line linkage is incomplete until schedule issues are fixed.'
+          : 'No BoQ cost line matched automatically; assign or confirm no cost impact.',
+      );
     }
     if (hasChainedOverride) {
       reviewReasons.push(
@@ -587,21 +758,29 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
 
     const findingId = `F-${targetClauseId}`;
     const userDecision = request.reviewDecisions?.[findingId];
+    const largeUnitSwing =
+      finalClassification.changeType === 'unit_flip' &&
+      (isValidPositiveRatio(finalClassification.multiplierRatio)
+        ? BigInt(finalClassification.multiplierRatio.numerator) >=
+            10n * BigInt(finalClassification.multiplierRatio.denominator) ||
+          BigInt(finalClassification.multiplierRatio.denominator) >=
+            10n * BigInt(finalClassification.multiplierRatio.numerator)
+        : finalClassification.multiplierFactor === null ||
+          finalClassification.multiplierFactor >= 10 ||
+          finalClassification.multiplierFactor <= 0.1);
     const autoNeedsReview =
       isUnstructured ||
       !hasDeterministicPricing ||
       finalClassification.reviewReasons.length > 0 ||
+      isMultiLineFee ||
+      isMultiLineQty ||
+      isMultiLineMult ||
+      feeCurrencyMismatch ||
       (linkedLineIds.length === 0 && !isRevertedToBaseline) ||
       finalClassification.changeType === 'freight_terms' ||
-      (finalClassification.changeType === 'unit_flip' && (finalClassification.multiplierFactor ?? 1) >= 10);
+      largeUnitSwing;
 
-    const status: ClauseFinding['status'] = userDecision
-      ? userDecision.status
-      : autoNeedsReview
-        ? 'needs_review'
-        : 'auto_applied';
-
-    findings.push({
+    const draftFinding: ClauseFinding = {
       findingId,
       clauseId: targetClauseId,
       section: effectiveStepEntry.clause.section,
@@ -611,7 +790,7 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
           ? 'medium'
           : finalClassification.severity,
       confidence: finalClassification.confidence,
-      status,
+      status: autoNeedsReview ? 'needs_review' : 'auto_applied',
       reviewReasons,
       chainStatus,
       hasChainedOverride,
@@ -630,11 +809,44 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       externalStandardCodes: stdCodes,
       chain: stepRecords,
       proposedMultiplierFactor: finalClassification.multiplierFactor,
+      proposedMultiplierRatio: finalClassification.multiplierRatio ?? null,
       proposedQuantityMilli: finalClassification.proposedQtyMilli,
       proposedFlatFeeCents: finalClassification.proposedFlatFeeCents,
+      proposedFlatFeeCurrency: finalClassification.proposedFlatFeeCurrency ?? null,
       proposedUnitLabel: finalClassification.proposedUnitLabel,
       isFootnote: effectiveStepEntry.clause.isFootnote || Boolean(baseClause?.isFootnote),
-    });
+    };
+    draftFinding.sourceHash = computeFindingSourceHash(draftFinding, request.currency);
+
+    const decisionStale = isDecisionStaleForFinding(draftFinding, userDecision);
+    if (decisionStale && userDecision) {
+      draftFinding.decisionStale = true;
+      draftFinding.status = 'needs_review';
+      draftFinding.reviewReasons.push(
+        `Prior reviewer decision ("${userDecision.status.replace(/_/g, ' ')}") is stale because the clause text, currency, chain, or linked BoQ mapping changed; re-review before relying on it.`,
+      );
+    } else if (userDecision) {
+      const multiLineOverrideBlocked =
+        userDecision.status === 'overridden' &&
+        linkedLineIds.length > 1 &&
+        ((userDecision.overrideMultiplierFactor !== undefined &&
+          userDecision.overrideMultiplierFactor > 0 &&
+          userDecision.overrideMultiplierFactor !== 1) ||
+          (userDecision.overrideQtyMilli !== undefined && userDecision.overrideQtyMilli >= 0) ||
+          (userDecision.overrideFlatFeeCents !== undefined && userDecision.overrideFlatFeeCents > 0));
+      if (multiLineOverrideBlocked) {
+        draftFinding.reviewReasons.push(
+          `Finding-level override was not auto-applied across ${linkedLineIds.length} linked BoQ lines (${linkedLineIds.join(', ')}) to avoid duplicating amounts or guessing assignments. Adjust each line individually in BoQ Recost & Margin.`,
+        );
+      }
+      const keepNeedsReviewForMultiLine =
+        multiLineOverrideBlocked ||
+        (userDecision.status === 'accepted' &&
+          (isMultiLineFee || isMultiLineQty || isMultiLineMult || feeCurrencyMismatch));
+      draftFinding.status = keepNeedsReviewForMultiLine ? 'needs_review' : userDecision.status;
+    }
+
+    findings.push(draftFinding);
   }
 
   // Merge optional external AI findings (from Nebius Token Factory).
@@ -701,14 +913,14 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
           : 'Token Factory citation failed exact Unicode span validation; quarantined for human review.',
       ];
 
-      findings.push({
+      const aiFinding: ClauseFinding = {
         findingId: aiFindingId,
         clauseId: ext.clauseId,
         section: newSpan.section,
         changeType: ext.changeType,
         severity: spanValid ? 'medium' : 'high',
         confidence: spanValid ? Math.max(0.1, Math.min(0.99, ext.confidence)) : 0.25,
-        status: decision ? decision.status : 'needs_review',
+        status: 'needs_review',
         reviewReasons: reasons,
         chainStatus: 'effective',
         hasChainedOverride: false,
@@ -725,11 +937,23 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
         externalStandardCodes: extractStandards(ext.newQuote),
         chain: [],
         proposedMultiplierFactor: null,
+        proposedMultiplierRatio: null,
         proposedQuantityMilli: null,
         proposedFlatFeeCents: null,
+        proposedFlatFeeCurrency: null,
         proposedUnitLabel: null,
         isFootnote: false,
-      });
+      };
+      aiFinding.sourceHash = computeFindingSourceHash(aiFinding, request.currency);
+      if (isDecisionStaleForFinding(aiFinding, decision)) {
+        aiFinding.decisionStale = true;
+        aiFinding.reviewReasons.push(
+          `Prior reviewer decision ("${decision!.status.replace(/_/g, ' ')}") is stale because this candidate finding changed; review again.`,
+        );
+      } else if (decision) {
+        aiFinding.status = decision.status;
+      }
+      findings.push(aiFinding);
     }
   }
 
@@ -822,38 +1046,79 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
     }
   }
 
-  const baselineTotalsPre = boqLines.reduce(
-    (acc, line) => {
-      acc.cost += lineAmountCents(line.qtyMilli, line.unitCostCents, 1);
-      acc.bid += lineAmountCents(line.qtyMilli, line.unitPriceCents, 1);
-      return acc;
-    },
-    { cost: 0, bid: 0 },
-  );
+  let baselineCostPreBig = 0n;
+  let baselineBidPreBig = 0n;
+  for (const line of boqLines) {
+    baselineCostPreBig += lineAmountCentsBigInt(line.qtyMilli, line.unitCostCents, 1);
+    baselineBidPreBig += lineAmountCentsBigInt(line.qtyMilli, line.unitPriceCents, 1);
+  }
   const defaultTargetMarginBps =
     request.targetMarginBps !== undefined
       ? Math.max(-2000, Math.min(8000, Math.round(request.targetMarginBps)))
-      : computeMarginBps(baselineTotalsPre.bid, baselineTotalsPre.cost);
+      : (() => {
+          const computed = computeMarginBpsBigInt(baselineBidPreBig, baselineCostPreBig);
+          return Number(computed < -5000n ? -5000n : computed > 9000n ? 9000n : computed);
+        })();
 
+  const allErrors = [...csvErrors];
   const recostedLines: RecostLineResult[] = [];
-  const lineExposureMap = new Map<string, number>();
+  const lineExposureMap = new Map<string, bigint>();
+  let anyLineOverflow = false;
 
   for (const line of boqLines) {
     const linked = lineFindingsMap.get(line.lineId) ?? [];
+    const lineSourceHash = computeLineSourceHash(line, linked, request.currency);
     const adjustment = request.lineAdjustments?.[line.lineId];
+    const adjustmentStale = isAdjustmentStaleForLine(lineSourceHash, adjustment);
+    const activeAdjustment = adjustment && !adjustmentStale ? adjustment : undefined;
 
     let appliedMultiplier = 1;
+    let appliedMultiplierRatio: RationalFactor | undefined;
     let revisedQtyMilli = line.qtyMilli;
     let revisedUnit = line.unit;
     let unitFlipped = false;
-    let additionalFeeCents = 0;
+    let additionalFeeBig = 0n;
     let needsReview = false;
     let lineMaxSeverity: SeverityLevel | null = null;
     const appliedReasons: string[] = [];
 
-    if (!adjustment?.excludeImpact) {
+    if (adjustmentStale && adjustment) {
+      needsReview = true;
+      appliedReasons.push(
+        `Manual line adjustment${adjustment.note ? ` ("${adjustment.note}")` : ''} is stale because the BoQ row, currency, or linked clause changed; prior manual values were not applied.`,
+      );
+    }
+
+    if (!activeAdjustment?.excludeImpact) {
+      interface ActiveProposal {
+        finding: ClauseFinding;
+        multFactor: number | null;
+        multRatio: RationalFactor | null;
+        unitLabel: string | null;
+        qtyMilli: number | null;
+        qtyDisplay: string | null;
+        feeCents: number | null;
+        isOverride: boolean;
+        overrideNote: string;
+        multiLineBlocked: { mult: boolean; qty: boolean; fee: boolean };
+        currencyBlocked: boolean;
+      }
+
+      const activeProposals: ActiveProposal[] = [];
+
       for (const finding of linked) {
-        const decision = request.reviewDecisions?.[finding.findingId];
+        const rawDecision = request.reviewDecisions?.[finding.findingId];
+        const decisionStale = isDecisionStaleForFinding(finding, rawDecision);
+        const decision = rawDecision && !decisionStale ? rawDecision : undefined;
+        const multiLine = finding.linkedLineIds.length > 1;
+
+        if (decisionStale && rawDecision) {
+          needsReview = true;
+          appliedReasons.push(
+            `${finding.clauseId}: prior reviewer decision ("${rawDecision.status.replace(/_/g, ' ')}") is stale and was ignored.`,
+          );
+        }
+
         if (decision?.status === 'no_impact') {
           appliedReasons.push(`${finding.clauseId}: marked no cost impact by reviewer.`);
           continue;
@@ -871,98 +1136,285 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
         }
 
         if (decision?.status === 'overridden') {
-          if (decision.overrideMultiplierFactor !== undefined && decision.overrideMultiplierFactor > 0) {
-            appliedMultiplier = decision.overrideMultiplierFactor;
-            if (appliedMultiplier !== 1) {
-              unitFlipped = true;
-            }
-          }
-          if (decision.overrideQtyMilli !== undefined && decision.overrideQtyMilli >= 0) {
-            revisedQtyMilli = decision.overrideQtyMilli;
-          }
-          if (decision.overrideFlatFeeCents !== undefined && decision.overrideFlatFeeCents >= 0) {
-            additionalFeeCents += decision.overrideFlatFeeCents;
-          }
-          appliedReasons.push(`${finding.clauseId}: manual reviewer override applied (${decision.note || 'no note'}).`);
+          const wantsMult =
+            decision.overrideMultiplierFactor !== undefined &&
+            decision.overrideMultiplierFactor > 0 &&
+            decision.overrideMultiplierFactor !== 1;
+          const wantsQty = decision.overrideQtyMilli !== undefined && decision.overrideQtyMilli >= 0;
+          const wantsFee = decision.overrideFlatFeeCents !== undefined && decision.overrideFlatFeeCents > 0;
+          activeProposals.push({
+            finding,
+            multFactor: wantsMult && !multiLine ? decision.overrideMultiplierFactor! : null,
+            multRatio:
+              wantsMult && !multiLine && isValidPositiveRatio(decision.overrideMultiplierRatio)
+                ? decision.overrideMultiplierRatio
+                : null,
+            unitLabel: null,
+            qtyMilli: wantsQty && !multiLine ? decision.overrideQtyMilli! : null,
+            qtyDisplay: wantsQty ? formatQtyMilli(decision.overrideQtyMilli!) : null,
+            feeCents: wantsFee && !multiLine ? decision.overrideFlatFeeCents! : null,
+            isOverride: true,
+            overrideNote: decision.note || 'no note',
+            multiLineBlocked: {
+              mult: wantsMult && multiLine,
+              qty: wantsQty && multiLine,
+              fee: wantsFee && multiLine,
+            },
+            currencyBlocked: false,
+          });
           continue;
         }
 
-        if (finding.proposedMultiplierFactor !== null && finding.proposedMultiplierFactor !== 1) {
-          appliedMultiplier = finding.proposedMultiplierFactor;
-          unitFlipped = true;
-          if (finding.proposedUnitLabel) {
-            revisedUnit = finding.proposedUnitLabel;
-          }
-          appliedReasons.push(`${finding.clauseId}: unit basis multiplier ${appliedMultiplier}x (${finding.oldValueLabel} to ${finding.newValueLabel}).`);
-        }
+        const hasMult =
+          finding.proposedMultiplierFactor !== null && finding.proposedMultiplierFactor !== 1;
+        const hasQty = finding.proposedQuantityMilli !== null;
+        const hasFee = finding.proposedFlatFeeCents !== null && finding.proposedFlatFeeCents > 0;
+        const feeMismatch = hasFee && hasFeeCurrencyMismatch(finding, request.currency);
 
-        if (finding.proposedQuantityMilli !== null) {
-          revisedQtyMilli = finding.proposedQuantityMilli;
-          const qtyDisplay =
-            finding.changeType === 'quantity_change'
+        activeProposals.push({
+          finding,
+          multFactor: hasMult && !multiLine ? finding.proposedMultiplierFactor : null,
+          multRatio:
+            hasMult && !multiLine && isValidPositiveRatio(finding.proposedMultiplierRatio)
+              ? finding.proposedMultiplierRatio
+              : null,
+          unitLabel: hasMult && !multiLine ? finding.proposedUnitLabel : null,
+          qtyMilli: hasQty && !multiLine ? finding.proposedQuantityMilli : null,
+          qtyDisplay: hasQty
+            ? finding.changeType === 'quantity_change'
               ? finding.newValueLabel
-              : formatQtyMilli(finding.proposedQuantityMilli);
-          appliedReasons.push(`${finding.clauseId}: quantity revised to ${qtyDisplay}.`);
+              : formatQtyMilli(finding.proposedQuantityMilli!)
+            : null,
+          feeCents: hasFee && !multiLine && !feeMismatch ? finding.proposedFlatFeeCents : null,
+          isOverride: false,
+          overrideNote: '',
+          multiLineBlocked: {
+            mult: hasMult && multiLine,
+            qty: hasQty && multiLine,
+            fee: hasFee && multiLine,
+          },
+          currencyBlocked: feeMismatch,
+        });
+      }
+
+      const multProposals = activeProposals.filter((p) => p.multFactor !== null);
+      const qtyProposals = activeProposals.filter((p) => p.qtyMilli !== null);
+      const crossClauseConflict =
+        multProposals.length > 0 &&
+        qtyProposals.length > 0 &&
+        new Set([...multProposals, ...qtyProposals].map((p) => p.finding.findingId)).size > 1;
+      const multConflict = multProposals.length > 1 || crossClauseConflict;
+      const qtyConflict = qtyProposals.length > 1 || crossClauseConflict;
+
+      if (multConflict || qtyConflict) {
+        needsReview = true;
+        const involved = [...new Set([...multProposals, ...qtyProposals].map((p) => p.finding))];
+        const conflictDesc = involved
+          .map((f) => {
+            const prop = activeProposals.find((p) => p.finding.findingId === f.findingId)!;
+            const parts: string[] = [];
+            if (prop.multFactor !== null) {
+              parts.push(`multiplier ${formatRatioMultiplier(prop.multRatio, prop.multFactor)}`);
+            }
+            if (prop.qtyMilli !== null) {
+              parts.push(`quantity ${prop.qtyDisplay ?? formatQtyMilli(prop.qtyMilli)}`);
+            }
+            return `${f.clauseId} (${parts.join(', ')})`;
+          })
+          .join(' vs ');
+        appliedReasons.push(
+          `Multi-clause pricing conflict between ${conflictDesc}; automated multiplier/quantity withheld pending manual adjustment.`,
+        );
+        for (const f of involved) {
+          const reason = `Multi-clause pricing conflict on ${line.lineId} (${conflictDesc}); resolve manually in BoQ Recost & Margin or mark the non-applicable clause as no cost impact.`;
+          if (!f.reviewReasons.includes(reason)) {
+            f.reviewReasons.push(reason);
+          }
+          const rawDec = request.reviewDecisions?.[f.findingId];
+          const decStale = isDecisionStaleForFinding(f, rawDec);
+          if (!rawDec || decStale || rawDec.status !== 'no_impact') {
+            f.status = 'needs_review';
+          }
+        }
+      }
+
+      for (const prop of activeProposals) {
+        const { finding } = prop;
+        let touched = false;
+
+        if (prop.multiLineBlocked.fee) {
+          needsReview = true;
+          touched = true;
+          appliedReasons.push(
+            `${finding.clauseId}: flat fee not auto-applied because clause links to ${finding.linkedLineIds.length} BoQ lines (${finding.linkedLineIds.join(', ')}); allocate manually per line.`,
+          );
+        }
+        if (prop.multiLineBlocked.qty) {
+          needsReview = true;
+          touched = true;
+          appliedReasons.push(
+            `${finding.clauseId}: quantity update not auto-applied because clause links to ${finding.linkedLineIds.length} BoQ lines (${finding.linkedLineIds.join(', ')}); update per line manually.`,
+          );
+        }
+        if (prop.multiLineBlocked.mult) {
+          needsReview = true;
+          touched = true;
+          appliedReasons.push(
+            `${finding.clauseId}: unit multiplier not auto-applied because clause links to ${finding.linkedLineIds.length} BoQ lines (${finding.linkedLineIds.join(', ')}); confirm per line manually.`,
+          );
+        }
+        if (prop.currencyBlocked) {
+          needsReview = true;
+          touched = true;
+          appliedReasons.push(
+            `${finding.clauseId}: explicit fee in ${finding.proposedFlatFeeCurrency} withheld because tender currency is ${request.currency}; convert manually.`,
+          );
         }
 
-        if (finding.proposedFlatFeeCents !== null && finding.proposedFlatFeeCents > 0) {
-          additionalFeeCents += finding.proposedFlatFeeCents;
-          appliedReasons.push(`${finding.clauseId}: explicit flat fee added.`);
+        if (prop.multFactor !== null && !multConflict) {
+          appliedMultiplier = prop.multFactor;
+          appliedMultiplierRatio = prop.multRatio ?? undefined;
+          unitFlipped = true;
+          if (prop.unitLabel) {
+            revisedUnit = prop.unitLabel;
+          }
+          touched = true;
+          if (!prop.isOverride) {
+            appliedReasons.push(
+              `${finding.clauseId}: unit basis multiplier ${formatRatioMultiplier(prop.multRatio, prop.multFactor)} (${finding.oldValueLabel} to ${finding.newValueLabel}).`,
+            );
+          }
         }
 
-        if (
-          finding.proposedMultiplierFactor === null &&
-          finding.proposedQuantityMilli === null &&
-          (finding.proposedFlatFeeCents === null || finding.proposedFlatFeeCents === 0)
-        ) {
+        if (prop.qtyMilli !== null && !qtyConflict) {
+          revisedQtyMilli = prop.qtyMilli;
+          touched = true;
+          if (!prop.isOverride) {
+            appliedReasons.push(`${finding.clauseId}: quantity revised to ${prop.qtyDisplay}.`);
+          }
+        }
+
+        if (prop.feeCents !== null && prop.feeCents > 0) {
+          additionalFeeBig += BigInt(prop.feeCents);
+          touched = true;
+          if (!prop.isOverride) {
+            appliedReasons.push(`${finding.clauseId}: explicit flat fee added.`);
+          }
+        }
+
+        if (prop.isOverride && (touched || (!prop.multiLineBlocked.fee && !prop.multiLineBlocked.qty && !prop.multiLineBlocked.mult))) {
+          appliedReasons.push(`${finding.clauseId}: manual reviewer override applied (${prop.overrideNote}).`);
+        } else if (!touched) {
           appliedReasons.push(`${finding.clauseId}: ${finding.changeType.replace(/_/g, ' ')} flagged.`);
         }
       }
     }
 
-    if (adjustment) {
-      if (adjustment.multiplierFactor !== undefined && adjustment.multiplierFactor > 0) {
-        appliedMultiplier = adjustment.multiplierFactor;
+    if (activeAdjustment) {
+      if (activeAdjustment.multiplierFactor !== undefined && activeAdjustment.multiplierFactor > 0) {
+        appliedMultiplier = activeAdjustment.multiplierFactor;
+        appliedMultiplierRatio = isValidPositiveRatio(activeAdjustment.multiplierRatio)
+          ? activeAdjustment.multiplierRatio
+          : undefined;
         unitFlipped = appliedMultiplier !== 1;
       }
-      if (adjustment.revisedQtyMilli !== undefined && adjustment.revisedQtyMilli >= 0) {
-        revisedQtyMilli = adjustment.revisedQtyMilli;
+      if (activeAdjustment.revisedQtyMilli !== undefined && activeAdjustment.revisedQtyMilli >= 0) {
+        revisedQtyMilli = activeAdjustment.revisedQtyMilli;
       }
-      if (adjustment.additionalFeeCents !== undefined && adjustment.additionalFeeCents >= 0) {
-        additionalFeeCents = adjustment.additionalFeeCents;
+      if (activeAdjustment.additionalFeeCents !== undefined && activeAdjustment.additionalFeeCents >= 0) {
+        additionalFeeBig = BigInt(activeAdjustment.additionalFeeCents);
       }
-      if (adjustment.note) {
-        appliedReasons.push(`Line adjustment: ${adjustment.note}`);
+      if (activeAdjustment.note) {
+        appliedReasons.push(`Line adjustment: ${activeAdjustment.note}`);
       }
     }
 
-    const baselineCostCents = lineAmountCents(line.qtyMilli, line.unitCostCents, 1);
-    const revisedCostCents = lineAmountCents(revisedQtyMilli, line.unitCostCents, appliedMultiplier) + additionalFeeCents;
-    const costDeltaCents = revisedCostCents - baselineCostCents;
+    let calculationOverflow = false;
+    let additionalFeeCents = 0;
+    let baselineCostCents = 0;
+    let revisedCostCents = 0;
+    let costDeltaCents = 0;
+    let baselineBidExTaxCents = 0;
+    let revisedBidExTaxCents = 0;
+    let bidDeltaExTaxCents = 0;
+    let baselineTaxCents = 0;
+    let revisedTaxCents = 0;
+    let revisedBidIncTaxCents = 0;
+    let baselineMarginCents = 0;
+    let revisedMarginCents = 0;
+    let baselineMarginBps = 0;
+    let revisedMarginBps = 0;
+    let marginDriftBps = 0;
+    let targetMarginBidExTaxCents = 0;
+    let targetMarginProfitCents = 0;
+    let targetMarginDeltaVsBaselineBidCents = 0;
 
-    const baselineBidExTaxCents = lineAmountCents(line.qtyMilli, line.unitPriceCents, 1);
-    // Notice why suppliers lose money when an addendum hits: existing unit price stays fixed on bid unless repriced,
-    // OR revised qty changes revenue linearly while unpriced unit-flip/fees erode margin unless repriced by target margin!
-    const revisedBidExTaxCents = lineAmountCents(revisedQtyMilli, line.unitPriceCents, 1);
-    const bidDeltaExTaxCents = revisedBidExTaxCents - baselineBidExTaxCents;
+    try {
+      const baseCostBig = lineAmountCentsBigInt(line.qtyMilli, line.unitCostCents, 1);
+      const revBaseBig = appliedMultiplierRatio
+        ? lineAmountCentsByRatioBigInt(revisedQtyMilli, line.unitCostCents, appliedMultiplierRatio)
+        : lineAmountCentsBigInt(revisedQtyMilli, line.unitCostCents, appliedMultiplier);
+      const revCostBig = revBaseBig + additionalFeeBig;
+      const costDeltaBig = revCostBig - baseCostBig;
 
-    const baselineTaxCents = applyBpsCents(baselineBidExTaxCents, line.taxBps);
-    const revisedTaxCents = applyBpsCents(revisedBidExTaxCents, line.taxBps);
-    const revisedBidIncTaxCents = revisedBidExTaxCents + revisedTaxCents;
+      const baseBidBig = lineAmountCentsBigInt(line.qtyMilli, line.unitPriceCents, 1);
+      const revBidBig = lineAmountCentsBigInt(revisedQtyMilli, line.unitPriceCents, 1);
+      const bidDeltaBig = revBidBig - baseBidBig;
 
-    const baselineMarginCents = baselineBidExTaxCents - baselineCostCents;
-    const revisedMarginCents = revisedBidExTaxCents - revisedCostCents;
-    const baselineMarginBps = computeMarginBps(baselineBidExTaxCents, baselineCostCents);
-    const revisedMarginBps = computeMarginBps(revisedBidExTaxCents, revisedCostCents);
-    const marginDriftBps = revisedMarginBps - baselineMarginBps;
+      const baseTaxBig = applyBpsCentsBigInt(baseBidBig, line.taxBps);
+      const revTaxBig = applyBpsCentsBigInt(revBidBig, line.taxBps);
+      const revBidIncTaxBig = revBidBig + revTaxBig;
 
-    const targetMarginBidExTaxCents = bidForTargetMarginCents(revisedCostCents, defaultTargetMarginBps);
-    const targetMarginProfitCents = targetMarginBidExTaxCents - revisedCostCents;
-    const targetMarginDeltaVsBaselineBidCents = targetMarginBidExTaxCents - baselineBidExTaxCents;
+      const baseMarginBig = baseBidBig - baseCostBig;
+      const revMarginBig = revBidBig - revCostBig;
+      const baseMarginBpsBig = computeMarginBpsBigInt(baseBidBig, baseCostBig);
+      const revMarginBpsBig = computeMarginBpsBigInt(revBidBig, revCostBig);
+      const marginDriftBpsBig = revMarginBpsBig - baseMarginBpsBig;
+
+      const targetBidBig = bidForTargetMarginCentsBigInt(revCostBig, defaultTargetMarginBps);
+      const targetProfitBig = targetBidBig - revCostBig;
+      const targetDeltaVsBaseBidBig = targetBidBig - baseBidBig;
+
+      additionalFeeCents = assertSafeBigInt(additionalFeeBig, 'Additional fee');
+      baselineCostCents = assertSafeBigInt(baseCostBig, 'Baseline cost');
+      revisedCostCents = assertSafeBigInt(revCostBig, 'Revised cost');
+      costDeltaCents = assertSafeBigInt(costDeltaBig, 'Cost delta');
+      baselineBidExTaxCents = assertSafeBigInt(baseBidBig, 'Baseline bid');
+      revisedBidExTaxCents = assertSafeBigInt(revBidBig, 'Revised bid');
+      bidDeltaExTaxCents = assertSafeBigInt(bidDeltaBig, 'Bid delta');
+      baselineTaxCents = assertSafeBigInt(baseTaxBig, 'Baseline tax');
+      revisedTaxCents = assertSafeBigInt(revTaxBig, 'Revised tax');
+      revisedBidIncTaxCents = assertSafeBigInt(revBidIncTaxBig, 'Revised bid inc tax');
+      baselineMarginCents = assertSafeBigInt(baseMarginBig, 'Baseline margin');
+      revisedMarginCents = assertSafeBigInt(revMarginBig, 'Revised margin');
+      baselineMarginBps = assertSafeBigInt(baseMarginBpsBig, 'Baseline margin bps');
+      revisedMarginBps = assertSafeBigInt(revMarginBpsBig, 'Revised margin bps');
+      marginDriftBps = assertSafeBigInt(marginDriftBpsBig, 'Margin drift bps');
+      targetMarginBidExTaxCents = assertSafeBigInt(targetBidBig, 'Target margin bid');
+      targetMarginProfitCents = assertSafeBigInt(targetProfitBig, 'Target margin profit');
+      targetMarginDeltaVsBaselineBidCents = assertSafeBigInt(
+        targetDeltaVsBaseBidBig,
+        'Target margin delta',
+      );
+    } catch (err) {
+      calculationOverflow = true;
+      anyLineOverflow = true;
+      needsReview = true;
+      const msg =
+        err instanceof Error
+          ? `Line "${line.lineId}" calculation overflow: ${err.message}`
+          : `Line "${line.lineId}" calculation exceeds safe integer cents limit.`;
+      appliedReasons.push(msg);
+      allErrors.push({
+        row: 0,
+        column: 'amount',
+        message: msg,
+      });
+    }
 
     const affected = linked.length > 0 || costDeltaCents !== 0 || Boolean(adjustment);
-    if (affected) {
-      lineExposureMap.set(line.lineId, costDeltaCents);
+    if (affected && !calculationOverflow) {
+      lineExposureMap.set(line.lineId, BigInt(costDeltaCents));
     }
 
     recostedLines.push({
@@ -974,6 +1426,7 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       revisedUnit,
       unitFlipped,
       appliedMultiplier,
+      appliedMultiplierRatio,
       baselineQtyMilli: line.qtyMilli,
       revisedQtyMilli,
       unitCostCents: line.unitCostCents,
@@ -1004,14 +1457,29 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       targetMarginProfitCents,
       targetMarginDeltaVsBaselineBidCents,
       notes: line.notes,
+      sourceHash: lineSourceHash,
+      adjustmentStale: adjustmentStale || undefined,
+      calculationOverflow: calculationOverflow || undefined,
     });
   }
 
   // Risk register built deterministically from findings, standards, and span gates.
   const risks: RiskItem[] = [];
   for (const finding of findings) {
-    const exposure = finding.linkedLineIds.reduce((sum, id) => sum + (lineExposureMap.get(id) ?? 0), 0);
-    const isResolved = finding.status === 'accepted' || finding.status === 'no_impact' || finding.status === 'overridden';
+    let exposure = 0;
+    try {
+      const exposureBig = finding.linkedLineIds.reduce(
+        (sum, id) => sum + (lineExposureMap.get(id) ?? 0n),
+        0n,
+      );
+      exposure = assertSafeBigInt(exposureBig, 'Risk exposure');
+    } catch {
+      exposure = 0;
+    }
+    const isResolved =
+      finding.status === 'accepted' ||
+      finding.status === 'no_impact' ||
+      finding.status === 'overridden';
     risks.push({
       riskId: `R-${finding.clauseId}`,
       severity: finding.severity,
@@ -1056,20 +1524,72 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
 
   risks.sort((a, b) => SEVERITY_RANK[b.severity] - SEVERITY_RANK[a.severity]);
 
-  // Summary rollups strictly summed from integer cents lines.
-  const baselineCostCents = recostedLines.reduce((sum, l) => sum + l.baselineCostCents, 0);
-  const revisedCostCents = recostedLines.reduce((sum, l) => sum + l.revisedCostCents, 0);
-  const baselineBidExTaxCents = recostedLines.reduce((sum, l) => sum + l.baselineBidExTaxCents, 0);
-  const revisedBidExTaxCents = recostedLines.reduce((sum, l) => sum + l.revisedBidExTaxCents, 0);
-  const baselineTaxCents = recostedLines.reduce((sum, l) => sum + l.baselineTaxCents, 0);
-  const revisedTaxCents = recostedLines.reduce((sum, l) => sum + l.revisedTaxCents, 0);
-  const revisedBidIncTaxCents = revisedBidExTaxCents + revisedTaxCents;
-  const baselineMarginCents = baselineBidExTaxCents - baselineCostCents;
-  const revisedMarginCents = revisedBidExTaxCents - revisedCostCents;
-  const baselineMarginBps = computeMarginBps(baselineBidExTaxCents, baselineCostCents);
-  const revisedMarginBps = computeMarginBps(revisedBidExTaxCents, revisedCostCents);
-  const targetMarginBidExTaxCents = recostedLines.reduce((sum, l) => sum + l.targetMarginBidExTaxCents, 0);
-  const targetMarginProfitCents = targetMarginBidExTaxCents - revisedCostCents;
+  // Summary rollups strictly summed via BigInt and verified within safe integer bounds.
+  let baselineCostCents = 0;
+  let revisedCostCents = 0;
+  let costDeltaCents = 0;
+  let baselineBidExTaxCents = 0;
+  let revisedBidExTaxCents = 0;
+  let bidDeltaExTaxCents = 0;
+  let baselineTaxCents = 0;
+  let revisedTaxCents = 0;
+  let revisedBidIncTaxCents = 0;
+  let baselineMarginCents = 0;
+  let revisedMarginCents = 0;
+  let baselineMarginBps = 0;
+  let revisedMarginBps = 0;
+  let marginDriftBps = 0;
+  let targetMarginBidExTaxCents = 0;
+  let targetMarginProfitCents = 0;
+  let targetMarginDeltaVsBaselineBidCents = 0;
+
+  if (!anyLineOverflow) {
+    try {
+      const baseCostBig = recostedLines.reduce((s, l) => s + BigInt(l.baselineCostCents), 0n);
+      const revCostBig = recostedLines.reduce((s, l) => s + BigInt(l.revisedCostCents), 0n);
+      const baseBidBig = recostedLines.reduce((s, l) => s + BigInt(l.baselineBidExTaxCents), 0n);
+      const revBidBig = recostedLines.reduce((s, l) => s + BigInt(l.revisedBidExTaxCents), 0n);
+      const baseTaxBig = recostedLines.reduce((s, l) => s + BigInt(l.baselineTaxCents), 0n);
+      const revTaxBig = recostedLines.reduce((s, l) => s + BigInt(l.revisedTaxCents), 0n);
+      const revBidIncTaxBig = revBidBig + revTaxBig;
+      const baseMarginBig = baseBidBig - baseCostBig;
+      const revMarginBig = revBidBig - revCostBig;
+      const baseMarginBpsBig = computeMarginBpsBigInt(baseBidBig, baseCostBig);
+      const revMarginBpsBig = computeMarginBpsBigInt(revBidBig, revCostBig);
+      const targetBidBig = recostedLines.reduce((s, l) => s + BigInt(l.targetMarginBidExTaxCents), 0n);
+      const targetProfitBig = targetBidBig - revCostBig;
+
+      baselineCostCents = assertSafeBigInt(baseCostBig, 'Summary baseline cost');
+      revisedCostCents = assertSafeBigInt(revCostBig, 'Summary revised cost');
+      costDeltaCents = assertSafeBigInt(revCostBig - baseCostBig, 'Summary cost delta');
+      baselineBidExTaxCents = assertSafeBigInt(baseBidBig, 'Summary baseline bid');
+      revisedBidExTaxCents = assertSafeBigInt(revBidBig, 'Summary revised bid');
+      bidDeltaExTaxCents = assertSafeBigInt(revBidBig - baseBidBig, 'Summary bid delta');
+      baselineTaxCents = assertSafeBigInt(baseTaxBig, 'Summary baseline tax');
+      revisedTaxCents = assertSafeBigInt(revTaxBig, 'Summary revised tax');
+      revisedBidIncTaxCents = assertSafeBigInt(revBidIncTaxBig, 'Summary revised bid inc tax');
+      baselineMarginCents = assertSafeBigInt(baseMarginBig, 'Summary baseline margin');
+      revisedMarginCents = assertSafeBigInt(revMarginBig, 'Summary revised margin');
+      baselineMarginBps = assertSafeBigInt(baseMarginBpsBig, 'Summary baseline margin bps');
+      revisedMarginBps = assertSafeBigInt(revMarginBpsBig, 'Summary revised margin bps');
+      marginDriftBps = assertSafeBigInt(revMarginBpsBig - baseMarginBpsBig, 'Summary margin drift bps');
+      targetMarginBidExTaxCents = assertSafeBigInt(targetBidBig, 'Summary target margin bid');
+      targetMarginProfitCents = assertSafeBigInt(targetProfitBig, 'Summary target margin profit');
+      targetMarginDeltaVsBaselineBidCents = assertSafeBigInt(
+        targetBidBig - baseBidBig,
+        'Summary target margin delta',
+      );
+    } catch (err) {
+      allErrors.push({
+        row: 0,
+        column: 'summary',
+        message:
+          err instanceof Error
+            ? `Aggregate tender total overflow: ${err.message}`
+            : 'Aggregate tender total exceeds safe integer cents limit.',
+      });
+    }
+  }
 
   const latencyMs = Math.max(0, Math.round((performance.now() - startTime) * 100) / 100);
 
@@ -1090,22 +1610,22 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       currency: request.currency,
       baselineCostCents,
       revisedCostCents,
-      costDeltaCents: revisedCostCents - baselineCostCents,
+      costDeltaCents,
       baselineBidExTaxCents,
       revisedBidExTaxCents,
-      bidDeltaExTaxCents: revisedBidExTaxCents - baselineBidExTaxCents,
+      bidDeltaExTaxCents,
       baselineTaxCents,
       revisedTaxCents,
       revisedBidIncTaxCents,
       baselineMarginCents,
       revisedMarginCents,
-      marginDriftBps: revisedMarginBps - baselineMarginBps,
+      marginDriftBps,
       baselineMarginBps,
       revisedMarginBps,
       targetMarginBps: defaultTargetMarginBps,
       targetMarginBidExTaxCents,
       targetMarginProfitCents,
-      targetMarginDeltaVsBaselineBidCents: targetMarginBidExTaxCents - baselineBidExTaxCents,
+      targetMarginDeltaVsBaselineBidCents,
       totalLines: recostedLines.length,
       affectedLines: recostedLines.filter((l) => l.affected).length,
       unitFlipCount: findings.filter((f) => f.changeType === 'unit_flip').length,
@@ -1120,7 +1640,7 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       latencyMs,
     },
     spanValidation,
-    csvErrors,
+    csvErrors: allErrors,
     integration: options?.integration ?? defaultIntegrationReport(),
   };
 }

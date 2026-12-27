@@ -1,5 +1,10 @@
 export type CurrencyCode = 'EUR' | 'USD';
 
+export interface RationalFactor {
+  numerator: number;
+  denominator: number;
+}
+
 export type DocumentKind = 'baseline' | 'addendum';
 
 export interface TenderDocumentInput {
@@ -71,8 +76,10 @@ export interface ClauseChangeStep {
   newValueLabel: string;
   summary: string;
   multiplierFactor: number | null;
+  multiplierRatio?: RationalFactor | null;
   quantityOverrideMilli: number | null;
   flatFeeCents: number | null;
+  flatFeeCurrency?: CurrencyCode | null;
   revertAttribute: string | null;
   externalStandardCodes: string[];
   notes: string[];
@@ -103,10 +110,14 @@ export interface ClauseFinding {
   externalStandardCodes: string[];
   chain: ClauseChangeStep[];
   proposedMultiplierFactor: number | null;
+  proposedMultiplierRatio?: RationalFactor | null;
   proposedQuantityMilli: number | null;
   proposedFlatFeeCents: number | null;
+  proposedFlatFeeCurrency?: CurrencyCode | null;
   proposedUnitLabel: string | null;
   isFootnote: boolean;
+  sourceHash?: string;
+  decisionStale?: boolean;
 }
 
 export interface BoqLineInput {
@@ -125,20 +136,24 @@ export interface BoqLineInput {
 
 export interface BoqLineAdjustment {
   multiplierFactor?: number;
+  multiplierRatio?: RationalFactor;
   revisedQtyMilli?: number;
   additionalFeeCents?: number;
   excludeImpact?: boolean;
   note?: string;
+  basisHash?: string;
 }
 
 export interface ReviewDecision {
   findingId: string;
   status: 'accepted' | 'overridden' | 'no_impact' | 'deferred';
   overrideMultiplierFactor?: number;
+  overrideMultiplierRatio?: RationalFactor;
   overrideQtyMilli?: number;
   overrideFlatFeeCents?: number;
   note: string;
   decidedAt: string;
+  basisHash?: string;
 }
 
 export interface RecostLineResult {
@@ -150,6 +165,7 @@ export interface RecostLineResult {
   revisedUnit: string;
   unitFlipped: boolean;
   appliedMultiplier: number;
+  appliedMultiplierRatio?: RationalFactor;
   baselineQtyMilli: number;
   revisedQtyMilli: number;
   unitCostCents: number;
@@ -180,6 +196,9 @@ export interface RecostLineResult {
   targetMarginProfitCents: number;
   targetMarginDeltaVsBaselineBidCents: number;
   notes: string;
+  sourceHash?: string;
+  adjustmentStale?: boolean;
+  calculationOverflow?: boolean;
 }
 
 export type ExternalStandardStatus =

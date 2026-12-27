@@ -1,5 +1,5 @@
-import { formatBps, formatCents, formatQtyMilli } from './money.ts';
-import type { CsvParseError, ReviewDecision, TraceResult } from './types.ts';
+import { formatBps, formatCents, formatMultiplierLabel, formatQtyMilli, isValidPositiveRatio } from './money.ts';
+import type { BoqLineAdjustment, CsvParseError, ReviewDecision, TraceResult } from './types.ts';
 
 const ALLOWED_SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
 
@@ -66,6 +66,9 @@ export function isAllowedLoopbackServerUrl(raw: string): boolean {
   }
 }
 
+export type ExportedReviewDecision = ReviewDecision & { stale?: boolean };
+export type ExportedLineAdjustment = BoqLineAdjustment & { stale?: boolean };
+
 export interface BidRevisionBriefPayload {
   schemaVersion: '1.0';
   tool: 'AddendumTrace';
@@ -101,7 +104,8 @@ export interface BidRevisionBriefPayload {
   lines: TraceResult['lines'];
   standards: Array<Omit<TraceResult['standards'][number], 'url'> & { url: string | null }>;
   risks: TraceResult['risks'];
-  reviewDecisions: Record<string, ReviewDecision>;
+  reviewDecisions: Record<string, ExportedReviewDecision>;
+  lineAdjustments?: Record<string, ExportedLineAdjustment>;
   integration: TraceResult['integration'];
 }
 
@@ -109,8 +113,20 @@ export function buildBidRevisionBriefPayload(
   result: TraceResult,
   reviewDecisions: Record<string, ReviewDecision> = {},
   exportedAt = new Date().toISOString(),
+  lineAdjustments: Record<string, BoqLineAdjustment> = {},
 ): BidRevisionBriefPayload {
   const c = result.currency;
+  const annotatedDecisions: Record<string, ExportedReviewDecision> = {};
+  for (const [id, dec] of Object.entries(reviewDecisions)) {
+    const matched = result.findings.find((f) => f.findingId === id);
+    annotatedDecisions[id] = matched?.decisionStale ? { ...dec, stale: true } : { ...dec };
+  }
+  const annotatedAdjustments: Record<string, ExportedLineAdjustment> = {};
+  for (const [id, adj] of Object.entries(lineAdjustments)) {
+    const matched = result.lines.find((l) => l.lineId === id);
+    annotatedAdjustments[id] = matched?.adjustmentStale ? { ...adj, stale: true } : { ...adj };
+  }
+
   return {
     schemaVersion: '1.0',
     tool: 'AddendumTrace',
@@ -150,7 +166,8 @@ export function buildBidRevisionBriefPayload(
       url: sanitizeExternalUrl(std.url),
     })),
     risks: result.risks,
-    reviewDecisions,
+    reviewDecisions: annotatedDecisions,
+    lineAdjustments: annotatedAdjustments,
     integration: result.integration,
   };
 }
@@ -177,7 +194,7 @@ export function renderBidRevisionBriefHtml(payload: BidRevisionBriefPayload): st
 
   const csvErrorBlock =
     payload.csvErrors && payload.csvErrors.length > 0
-      ? `<section class="note"><h2>Schedule Validation Issues (${escapeNum(payload.csvErrors.length)})</h2><ul>${payload.csvErrors
+      ? `<section class="note"><h2>Schedule Validation Issues (${escapeNum(payload.csvErrors.length)})</h2><p><strong>INCOMPLETE:</strong> monetary totals are withheld or unreliable until schedule validation issues are resolved.</p><ul>${payload.csvErrors
           .map(
             (err) =>
               `<li>Row ${escapeNum(err.row)} (${escapeHtml(String(err.column ?? ''))}): ${escapeHtml(String(err.message ?? ''))}</li>`,
@@ -203,7 +220,9 @@ export function renderBidRevisionBriefHtml(payload: BidRevisionBriefPayload): st
           ? `<p class="note"><strong>Review notes:</strong> ${f.reviewReasons.map((r) => escapeHtml(String(r ?? ''))).join(' | ')}</p>`
           : '';
       const decisionBlock = decision
-        ? `<p class="decision"><strong>Reviewer decision:</strong> ${escapeHtml(String(decision.status ?? '').replace(/_/g, ' '))}${decision.note ? ` (${escapeHtml(String(decision.note))})` : ''}</p>`
+        ? decision.stale || f.decisionStale
+          ? `<p class="note"><strong>Stale reviewer decision (ignored):</strong> ${escapeHtml(String(decision.status ?? '').replace(/_/g, ' '))}${decision.note ? ` (${escapeHtml(String(decision.note))})` : ''}. Source clause, currency, chain, or BoQ linkage changed.</p>`
+          : `<p class="decision"><strong>Reviewer decision:</strong> ${escapeHtml(String(decision.status ?? '').replace(/_/g, ' '))}${decision.note ? ` (${escapeHtml(String(decision.note))})` : ''}</p>`
         : '';
 
       return `<article class="finding">
@@ -233,19 +252,28 @@ export function renderBidRevisionBriefHtml(payload: BidRevisionBriefPayload): st
     .join('\n');
 
   const lineRows = payload.lines
-    .map(
-      (line) => `<tr class="${line.affected ? 'affected' : ''}">
+    .map((line) => {
+      const multLabel = isValidPositiveRatio(line.appliedMultiplierRatio)
+        ? escapeHtml(formatMultiplierLabel(line.appliedMultiplierRatio, line.appliedMultiplier))
+        : escapeNum(line.appliedMultiplier);
+      const staleAdjNote = line.adjustmentStale
+        ? '<div class="note">Stale manual adjustment (ignored)</div>'
+        : '';
+      const overflowNote = line.calculationOverflow
+        ? '<div class="unit-flag">Calculation overflow (safe integer limit exceeded)</div>'
+        : '';
+      return `<tr class="${line.affected ? 'affected' : ''}">
         <td class="mono">${escapeHtml(String(line.lineId ?? ''))}</td>
-        <td>${escapeHtml(String(line.description ?? ''))}${line.unitFlipped ? `<div class="unit-flag">Unit flip: ${escapeHtml(String(line.baselineUnit ?? ''))} to ${escapeHtml(String(line.revisedUnit ?? ''))} (${escapeNum(line.appliedMultiplier)}x)</div>` : ''}</td>
+        <td>${escapeHtml(String(line.description ?? ''))}${line.unitFlipped ? `<div class="unit-flag">Unit flip: ${escapeHtml(String(line.baselineUnit ?? ''))} to ${escapeHtml(String(line.revisedUnit ?? ''))} (${multLabel}x)</div>` : ''}${staleAdjNote}${overflowNote}</td>
         <td class="num">${escapeHtml(formatQtyMilli(line.baselineQtyMilli))} to ${escapeHtml(formatQtyMilli(line.revisedQtyMilli))}</td>
-        <td class="num">${escapeHtml(formatCents(line.baselineCostCents, c))}</td>
-        <td class="num">${escapeHtml(formatCents(line.revisedCostCents, c))}</td>
-        <td class="num ${line.costDeltaCents > 0 ? 'neg' : line.costDeltaCents < 0 ? 'pos' : ''}">${escapeHtml(formatCents(line.costDeltaCents, c, true))}</td>
-        <td class="num">${escapeHtml(formatBps(line.revisedMarginBps))}</td>
-        <td class="num">${escapeHtml(formatCents(line.targetMarginBidExTaxCents, c))}</td>
+        <td class="num">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatCents(line.baselineCostCents, c))}</td>
+        <td class="num">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatCents(line.revisedCostCents, c))}</td>
+        <td class="num ${!line.calculationOverflow && line.costDeltaCents > 0 ? 'neg' : !line.calculationOverflow && line.costDeltaCents < 0 ? 'pos' : ''}">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatCents(line.costDeltaCents, c, true))}</td>
+        <td class="num">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatBps(line.revisedMarginBps))}</td>
+        <td class="num">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatCents(line.targetMarginBidExTaxCents, c))}</td>
         <td>${escapeHtml(line.needsReview ? 'Needs review' : line.affected ? 'Impacted' : 'Unchanged')}</td>
-      </tr>`,
-    )
+      </tr>`;
+    })
     .join('\n');
 
   const stdRows = payload.standards

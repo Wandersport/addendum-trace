@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   formatBps,
   formatCents,
+  formatMultiplierLabel,
   formatQtyMilli,
   parseDecimalToCents,
   parseDecimalToMilli,
@@ -23,6 +24,10 @@ interface BoqTabProps {
   targetMarginBps: number | undefined;
   onChangeTargetMarginBps: (next: number | undefined) => void;
   lineAdjustments: Record<string, BoqLineAdjustment>;
+  scheduleInvalid?: boolean;
+  csvErrorsCount?: number;
+  csvFirstError?: string;
+  onOpenSources?: () => void;
   onSaveLineAdjustment: (lineId: string, adjustment: BoqLineAdjustment) => void;
   onClearLineAdjustment: (lineId: string) => void;
   onJumpToFinding: (findingId: string) => void;
@@ -45,24 +50,27 @@ function LineInspector({
   onClear,
   onJumpToFinding,
 }: LineInspectorProps) {
-  const [mult, setMult] = useState(
-    adjustment?.multiplierFactor !== undefined
-      ? String(adjustment.multiplierFactor)
-      : String(line.appliedMultiplier),
-  );
+  const activeAdj = adjustment && !line.adjustmentStale ? adjustment : undefined;
+  const initialMultText =
+    activeAdj?.multiplierFactor !== undefined
+      ? String(activeAdj.multiplierFactor)
+      : String(line.appliedMultiplier);
+  const [mult, setMult] = useState(initialMultText);
   const [qty, setQty] = useState(
-    adjustment?.revisedQtyMilli !== undefined
-      ? formatQtyMilli(adjustment.revisedQtyMilli).replace(/,/g, '')
+    activeAdj?.revisedQtyMilli !== undefined
+      ? formatQtyMilli(activeAdj.revisedQtyMilli).replace(/,/g, '')
       : formatQtyMilli(line.revisedQtyMilli).replace(/,/g, ''),
   );
   const [fee, setFee] = useState(
-    adjustment?.additionalFeeCents !== undefined
-      ? (adjustment.additionalFeeCents / 100).toFixed(2)
+    activeAdj?.additionalFeeCents !== undefined
+      ? (activeAdj.additionalFeeCents / 100).toFixed(2)
       : (line.additionalFeeCents / 100).toFixed(2),
   );
-  const [excludeImpact, setExcludeImpact] = useState(Boolean(adjustment?.excludeImpact));
+  const [excludeImpact, setExcludeImpact] = useState(Boolean(activeAdj?.excludeImpact));
   const [note, setNote] = useState(adjustment?.note ?? '');
   const [formError, setFormError] = useState('');
+
+  const multDisplay = formatMultiplierLabel(line.appliedMultiplierRatio, line.appliedMultiplier);
 
   const handleSave = () => {
     setFormError('');
@@ -94,13 +102,21 @@ function LineInspector({
       return;
     }
 
-    onSave({
+    const nextAdj: BoqLineAdjustment = {
       multiplierFactor: parsedMult,
       revisedQtyMilli: parsedQty,
       additionalFeeCents: parsedFee,
       excludeImpact,
       note: note.trim(),
-    });
+      basisHash: line.sourceHash,
+    };
+    if (mult.trim() === initialMultText) {
+      const preservedRatio = activeAdj?.multiplierRatio ?? line.appliedMultiplierRatio;
+      if (preservedRatio) {
+        nextAdj.multiplierRatio = preservedRatio;
+      }
+    }
+    onSave(nextAdj);
   };
 
   return (
@@ -128,6 +144,23 @@ function LineInspector({
         </div>
       </div>
 
+      {line.adjustmentStale && adjustment && (
+        <div className="upload-alert upload-alert-error" role="alert" style={{ marginTop: '8px' }}>
+          <strong>Stale line adjustment (ignored):</strong> Prior manual override
+          {adjustment.revisedQtyMilli !== undefined
+            ? ` (qty ${formatQtyMilli(adjustment.revisedQtyMilli)}`
+            : ' ('}
+          {adjustment.multiplierFactor !== undefined
+            ? `${adjustment.revisedQtyMilli !== undefined ? ', ' : ''}mult ${adjustment.multiplierFactor}x`
+            : ''}
+          {adjustment.additionalFeeCents !== undefined
+            ? `${adjustment.revisedQtyMilli !== undefined || adjustment.multiplierFactor !== undefined ? ', ' : ''}fee ${formatCents(adjustment.additionalFeeCents, currency)}`
+            : ''}
+          {')'}
+          {adjustment.note ? ` "${adjustment.note}"` : ''} is no longer applied because this BoQ row, currency, or linked clause changed. Re-apply or reset it after reviewing.
+        </div>
+      )}
+
       <div className="diff-meta-strip">
         <span>
           <strong>Category:</strong> {line.category}
@@ -137,7 +170,7 @@ function LineInspector({
         </span>
         <span>
           <strong>Unit:</strong> {line.baselineUnit} to {line.revisedUnit}
-          {line.unitFlipped ? ` (${line.appliedMultiplier}x)` : ''}
+          {line.unitFlipped ? ` (${multDisplay}x)` : ''}
         </span>
         <span>
           <strong>Tax:</strong> {formatBps(line.taxBps)}
@@ -148,15 +181,23 @@ function LineInspector({
       </div>
 
       <div className="formula-box">
-        Revised Cost = qty({formatQtyMilli(line.revisedQtyMilli)}) x unitCost(
-        {formatCents(line.unitCostCents, currency)}) x mult({line.appliedMultiplier}) + fee(
-        {formatCents(line.additionalFeeCents, currency)}) ={' '}
-        <strong>{formatCents(line.revisedCostCents, currency)}</strong> (delta{' '}
-        {formatCents(line.costDeltaCents, currency, true)})
-        <br />
-        Target Margin Bid (Ex-Tax) = revisedCost / (1 - targetMargin) ={' '}
-        <strong>{formatCents(line.targetMarginBidExTaxCents, currency)}</strong> (profit{' '}
-        {formatCents(line.targetMarginProfitCents, currency)})
+        {line.calculationOverflow ? (
+          <strong className="tone-neg">
+            Calculation overflow: line amount exceeds safe integer cents limit. Adjust quantity, unit cost, or multiplier.
+          </strong>
+        ) : (
+          <>
+            Revised Cost = qty({formatQtyMilli(line.revisedQtyMilli)}) x unitCost(
+            {formatCents(line.unitCostCents, currency)}) x mult({multDisplay}) + fee(
+            {formatCents(line.additionalFeeCents, currency)}) ={' '}
+            <strong>{formatCents(line.revisedCostCents, currency)}</strong> (delta{' '}
+            {formatCents(line.costDeltaCents, currency, true)})
+            <br />
+            Target Margin Bid (Ex-Tax) = revisedCost / (1 - targetMargin) ={' '}
+            <strong>{formatCents(line.targetMarginBidExTaxCents, currency)}</strong> (profit{' '}
+            {formatCents(line.targetMarginProfitCents, currency)})
+          </>
+        )}
       </div>
 
       {line.appliedReasons.length > 0 && (
@@ -245,6 +286,10 @@ export function BoqTab({
   targetMarginBps,
   onChangeTargetMarginBps,
   lineAdjustments,
+  scheduleInvalid = false,
+  csvErrorsCount = 0,
+  csvFirstError,
+  onOpenSources,
   onSaveLineAdjustment,
   onClearLineAdjustment,
   onJumpToFinding,
@@ -278,11 +323,28 @@ export function BoqTab({
 
   return (
     <div>
+      {scheduleInvalid && (
+        <div className="upload-alert upload-alert-error" role="alert">
+          <strong>Schedule validation failed.</strong>{' '}
+          {csvErrorsCount > 0
+            ? `${csvErrorsCount} error(s) detected (${csvFirstError ?? 'invalid row'}). `
+            : 'Zero valid rows parsed. '}
+          Aggregate totals, target margin sensitivity, cost bar chart, and exports are withheld until resolved.{' '}
+          {onOpenSources && (
+            <button type="button" className="btn-link" onClick={onOpenSources}>
+              Fix in Edit Sources & CSV
+            </button>
+          )}
+        </div>
+      )}
+
       <section className="margin-panel" aria-label="Target margin sensitivity">
         <div>
           <div className="slider-label-row">
             <label htmlFor="target-margin-slider">Target Gross Margin Sensitivity</label>
-            <span className="slider-readout">{formatBps(summary.targetMarginBps)}</span>
+            <span className="slider-readout">
+              {scheduleInvalid ? 'Blocked' : formatBps(summary.targetMarginBps)}
+            </span>
           </div>
           <input
             id="target-margin-slider"
@@ -291,6 +353,7 @@ export function BoqTab({
             min={-500}
             max={6000}
             step={5}
+            disabled={scheduleInvalid}
             value={Math.max(-500, Math.min(6000, sliderValue))}
             onChange={(e) => onChangeTargetMarginBps(Number(e.target.value))}
           />
@@ -299,9 +362,12 @@ export function BoqTab({
             <button
               type="button"
               className="btn-link"
+              disabled={scheduleInvalid}
               onClick={() => onChangeTargetMarginBps(undefined)}
             >
-              Match baseline margin ({formatBps(summary.baselineMarginBps)})
+              {scheduleInvalid
+                ? 'Fix schedule to match baseline margin'
+                : `Match baseline margin (${formatBps(summary.baselineMarginBps)})`}
             </button>
             <span>60.00%</span>
           </div>
@@ -310,40 +376,57 @@ export function BoqTab({
         <div className="margin-kpis">
           <div className="mini-kpi">
             <div className="mini-kpi-label">Target Bid (Ex-Tax)</div>
-            <div className="mini-kpi-value">
-              {formatCents(summary.targetMarginBidExTaxCents, currency)}
+            <div className={`mini-kpi-value ${scheduleInvalid ? 'tone-neg' : ''}`}>
+              {scheduleInvalid ? 'Unavailable' : formatCents(summary.targetMarginBidExTaxCents, currency)}
             </div>
           </div>
           <div className="mini-kpi">
             <div className="mini-kpi-label">Target Profit</div>
             <div
-              className={`mini-kpi-value ${summary.targetMarginProfitCents < 0 ? 'tone-neg' : 'tone-pos'}`}
+              className={`mini-kpi-value ${scheduleInvalid || summary.targetMarginProfitCents < 0 ? 'tone-neg' : 'tone-pos'}`}
             >
-              {formatCents(summary.targetMarginProfitCents, currency)}
+              {scheduleInvalid ? 'Unavailable' : formatCents(summary.targetMarginProfitCents, currency)}
             </div>
           </div>
           <div className="mini-kpi">
             <div className="mini-kpi-label">Vs Baseline Bid</div>
             <div
-              className={`mini-kpi-value ${summary.targetMarginDeltaVsBaselineBidCents > 0 ? 'tone-warn' : 'tone-pos'}`}
+              className={`mini-kpi-value ${scheduleInvalid ? 'tone-neg' : summary.targetMarginDeltaVsBaselineBidCents > 0 ? 'tone-warn' : 'tone-pos'}`}
             >
-              {formatCents(summary.targetMarginDeltaVsBaselineBidCents, currency, true)}
+              {scheduleInvalid
+                ? 'Unavailable'
+                : formatCents(summary.targetMarginDeltaVsBaselineBidCents, currency, true)}
             </div>
           </div>
           <div className="mini-kpi">
             <div className="mini-kpi-label">Unrepriced Rev. (Inc-Tax)</div>
-            <div className="mini-kpi-value">
-              {formatCents(summary.revisedBidIncTaxCents, currency)}
+            <div className={`mini-kpi-value ${scheduleInvalid ? 'tone-neg' : ''}`}>
+              {scheduleInvalid ? 'Unavailable' : formatCents(summary.revisedBidIncTaxCents, currency)}
             </div>
           </div>
         </div>
       </section>
 
-      <CostBarChart lines={lines} currency={currency} />
+      {scheduleInvalid ? (
+        <section className="chart-card" aria-label="Cost exposure chart unavailable">
+          <div className="chart-head">
+            <h3>Cost Exposure by Category</h3>
+          </div>
+          <p className="muted" style={{ margin: 0 }}>
+            Bar chart is withheld while cost schedule validation issues exist so partial or overflowing rows are never graphed as active totals.
+          </p>
+        </section>
+      ) : (
+        <CostBarChart lines={lines} currency={currency} />
+      )}
 
       <section className="panel-card" style={{ marginTop: 0 }}>
         <div className="panel-head-row">
-          <h3>Bill of Quantities Recost Ledger</h3>
+          <h3>
+            {scheduleInvalid
+              ? 'Bill of Quantities (Incomplete Preview)'
+              : 'Bill of Quantities Recost Ledger'}
+          </h3>
           <div className="filter-bar" style={{ marginBottom: 0 }}>
             <div className="filter-chips">
               <button
@@ -378,6 +461,12 @@ export function BoqTab({
             />
           </div>
         </div>
+
+        {scheduleInvalid && lines.length > 0 && (
+          <div className="server-notice" style={{ marginBottom: '10px' }}>
+            Partial preview only: {csvErrorsCount} invalid row(s) omitted from this table. Line values below do not sum to a complete tender total.
+          </div>
+        )}
 
         <div
           className="table-scroll"
@@ -437,8 +526,11 @@ export function BoqTab({
                         <strong>{line.lineId}</strong>
                         {hasAdj && (
                           <div>
-                            <span className="pill chained" style={{ marginTop: '3px' }}>
-                              Adjusted
+                            <span
+                              className={`pill ${line.adjustmentStale ? 'status-needs_review' : 'chained'}`}
+                              style={{ marginTop: '3px' }}
+                            >
+                              {line.adjustmentStale ? 'Stale adj.' : 'Adjusted'}
                             </span>
                           </div>
                         )}
@@ -450,7 +542,8 @@ export function BoqTab({
                         </div>
                         {line.unitFlipped && (
                           <div className="unit-flag-inline">
-                            Unit flip: {line.baselineUnit} to {line.revisedUnit} ({line.appliedMultiplier}x)
+                            Unit flip: {line.baselineUnit} to {line.revisedUnit} (
+                            {formatMultiplierLabel(line.appliedMultiplierRatio, line.appliedMultiplier)}x)
                           </div>
                         )}
                       </td>
@@ -458,20 +551,30 @@ export function BoqTab({
                       <td className="num">
                         {formatQtyMilli(line.baselineQtyMilli)} to {formatQtyMilli(line.revisedQtyMilli)}
                       </td>
-                      <td className="num">{formatCents(line.baselineCostCents, currency)}</td>
-                      <td className="num">{formatCents(line.revisedCostCents, currency)}</td>
-                      <td
-                        className={`num ${line.costDeltaCents > 0 ? 'tone-neg' : line.costDeltaCents < 0 ? 'tone-pos' : ''}`}
-                      >
-                        <strong>{formatCents(line.costDeltaCents, currency, true)}</strong>
-                      </td>
-                      <td
-                        className={`num ${line.revisedMarginBps < 0 ? 'tone-neg' : line.marginDriftBps < 0 ? 'tone-warn' : ''}`}
-                      >
-                        {formatBps(line.revisedMarginBps)}
+                      <td className="num">
+                        {line.calculationOverflow ? 'Overflow' : formatCents(line.baselineCostCents, currency)}
                       </td>
                       <td className="num">
-                        {formatCents(line.targetMarginBidExTaxCents, currency)}
+                        {line.calculationOverflow ? 'Overflow' : formatCents(line.revisedCostCents, currency)}
+                      </td>
+                      <td
+                        className={`num ${line.calculationOverflow ? 'tone-neg' : line.costDeltaCents > 0 ? 'tone-neg' : line.costDeltaCents < 0 ? 'tone-pos' : ''}`}
+                      >
+                        <strong>
+                          {line.calculationOverflow
+                            ? 'Overflow'
+                            : formatCents(line.costDeltaCents, currency, true)}
+                        </strong>
+                      </td>
+                      <td
+                        className={`num ${line.calculationOverflow ? 'tone-neg' : line.revisedMarginBps < 0 ? 'tone-neg' : line.marginDriftBps < 0 ? 'tone-warn' : ''}`}
+                      >
+                        {line.calculationOverflow ? 'Overflow' : formatBps(line.revisedMarginBps)}
+                      </td>
+                      <td className="num">
+                        {line.calculationOverflow
+                          ? 'Overflow'
+                          : formatCents(line.targetMarginBidExTaxCents, currency)}
                       </td>
                       <td>
                         {line.needsReview ? (
@@ -494,7 +597,7 @@ export function BoqTab({
 
         {activeLine && (
           <LineInspector
-            key={`${activeLine.lineId}:${JSON.stringify(lineAdjustments[activeLine.lineId] ?? null)}:${activeLine.appliedMultiplier}:${activeLine.revisedQtyMilli}:${activeLine.additionalFeeCents}`}
+            key={`${activeLine.lineId}:${activeLine.sourceHash ?? 'nohash'}:${activeLine.adjustmentStale ? 'stale' : 'fresh'}:${JSON.stringify(lineAdjustments[activeLine.lineId] ?? null)}:${activeLine.appliedMultiplier}:${activeLine.revisedQtyMilli}:${activeLine.additionalFeeCents}`}
             line={activeLine}
             currency={currency}
             adjustment={lineAdjustments[activeLine.lineId]}

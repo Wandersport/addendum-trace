@@ -5,6 +5,7 @@ import type { ClauseFinding, ReviewDecision } from '../engine/types.ts';
 interface DiffViewProps {
   finding: ClauseFinding;
   decision: ReviewDecision | undefined;
+  scheduleInvalid?: boolean;
   onSaveDecision: (decision: ReviewDecision) => void;
   onClearDecision: (findingId: string) => void;
   onJumpToLine: (lineId: string) => void;
@@ -13,27 +14,28 @@ interface DiffViewProps {
 export function DiffView({
   finding,
   decision,
+  scheduleInvalid = false,
   onSaveDecision,
   onClearDecision,
   onJumpToLine,
 }: DiffViewProps) {
-  const [note, setNote] = useState(decision?.note ?? '');
-  const [overrideMult, setOverrideMult] = useState(
-    decision?.overrideMultiplierFactor !== undefined
+  const initialMultText =
+    decision?.overrideMultiplierFactor !== undefined && !finding.decisionStale
       ? String(decision.overrideMultiplierFactor)
       : finding.proposedMultiplierFactor !== null
         ? String(finding.proposedMultiplierFactor)
-        : '1',
-  );
+        : '1';
+  const [note, setNote] = useState(decision?.note ?? '');
+  const [overrideMult, setOverrideMult] = useState(initialMultText);
   const [overrideQty, setOverrideQty] = useState(
-    decision?.overrideQtyMilli !== undefined
+    decision?.overrideQtyMilli !== undefined && !finding.decisionStale
       ? formatQtyMilli(decision.overrideQtyMilli).replace(/,/g, '')
       : finding.proposedQuantityMilli !== null
         ? formatQtyMilli(finding.proposedQuantityMilli).replace(/,/g, '')
         : '',
   );
   const [overrideFee, setOverrideFee] = useState(
-    decision?.overrideFlatFeeCents !== undefined
+    decision?.overrideFlatFeeCents !== undefined && !finding.decisionStale
       ? (decision.overrideFlatFeeCents / 100).toFixed(2)
       : finding.proposedFlatFeeCents !== null
         ? (finding.proposedFlatFeeCents / 100).toFixed(2)
@@ -48,6 +50,7 @@ export function DiffView({
       status,
       note: note.trim(),
       decidedAt: new Date().toISOString(),
+      basisHash: finding.sourceHash,
     };
 
     if (status === 'overridden') {
@@ -57,6 +60,15 @@ export function DiffView({
         return;
       }
       next.overrideMultiplierFactor = mult;
+      if (overrideMult.trim() === initialMultText) {
+        const preservedRatio =
+          decision?.overrideMultiplierRatio && !finding.decisionStale
+            ? decision.overrideMultiplierRatio
+            : finding.proposedMultiplierRatio;
+        if (preservedRatio) {
+          next.overrideMultiplierRatio = preservedRatio;
+        }
+      }
 
       if (overrideQty.trim() !== '') {
         try {
@@ -114,7 +126,7 @@ export function DiffView({
           <span>
             <strong>Confidence:</strong> {Math.round(finding.confidence * 100)}%
           </span>
-          {finding.linkedLineIds.length > 0 && (
+          {finding.linkedLineIds.length > 0 ? (
             <span className="linked-lines">
               <strong>BoQ:</strong>{' '}
               {finding.linkedLineIds.map((lineId) => (
@@ -128,7 +140,11 @@ export function DiffView({
                 </button>
               ))}
             </span>
-          )}
+          ) : scheduleInvalid ? (
+            <span className="tone-neg">
+              <strong>BoQ:</strong> Linkage incomplete (fix schedule errors)
+            </span>
+          ) : null}
         </div>
       </header>
 
@@ -210,6 +226,14 @@ export function DiffView({
               </li>
             ))}
           </ol>
+        </div>
+      )}
+
+      {finding.decisionStale && decision && (
+        <div className="upload-alert upload-alert-error" role="alert" style={{ marginTop: '12px', marginBottom: 0 }}>
+          <strong>Stale reviewer decision (ignored):</strong> Prior status was{' '}
+          <span className="mono">{decision.status.replace(/_/g, ' ')}</span>
+          {decision.note ? ` ("${decision.note}")` : ''}. The source clause, currency, addendum chain, or BoQ linkage changed. Re-review the updated diff below and save a new decision or reset it.
         </div>
       )}
 
