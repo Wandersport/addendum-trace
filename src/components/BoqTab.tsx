@@ -172,6 +172,11 @@ function LineInspector({
           <strong>Unit:</strong> {line.baselineUnit} to {line.revisedUnit}
           {line.unitFlipped ? ` (${multDisplay}x)` : ''}
         </span>
+        {!line.unitFlipped && line.appliedMultiplier !== 1 && (
+          <span>
+            <strong>Multiplier:</strong> {multDisplay}x
+          </span>
+        )}
         <span>
           <strong>Tax:</strong> {formatBps(line.taxBps)}
         </span>
@@ -540,12 +545,16 @@ export function BoqTab({
                         <div className="muted" style={{ fontSize: '11.5px' }}>
                           {line.category}
                         </div>
-                        {line.unitFlipped && (
+                        {line.unitFlipped ? (
                           <div className="unit-flag-inline">
                             Unit flip: {line.baselineUnit} to {line.revisedUnit} (
                             {formatMultiplierLabel(line.appliedMultiplierRatio, line.appliedMultiplier)}x)
                           </div>
-                        )}
+                        ) : line.appliedMultiplier !== 1 ? (
+                          <div className="unit-flag-inline">
+                            Multiplier: {formatMultiplierLabel(line.appliedMultiplierRatio, line.appliedMultiplier)}x
+                          </div>
+                        ) : null}
                       </td>
                       <td className="mono">{line.clauseRef}</td>
                       <td className="num">

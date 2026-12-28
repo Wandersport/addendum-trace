@@ -1274,8 +1274,8 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
         if (prop.multFactor !== null && !multConflict) {
           appliedMultiplier = prop.multFactor;
           appliedMultiplierRatio = prop.multRatio ?? undefined;
-          unitFlipped = true;
           if (prop.unitLabel) {
+            unitFlipped = true;
             revisedUnit = prop.unitLabel;
           }
           touched = true;
@@ -1312,11 +1312,15 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
 
     if (activeAdjustment) {
       if (activeAdjustment.multiplierFactor !== undefined && activeAdjustment.multiplierFactor > 0) {
+        const changedMultiplier = activeAdjustment.multiplierFactor !== appliedMultiplier;
         appliedMultiplier = activeAdjustment.multiplierFactor;
         appliedMultiplierRatio = isValidPositiveRatio(activeAdjustment.multiplierRatio)
           ? activeAdjustment.multiplierRatio
           : undefined;
-        unitFlipped = appliedMultiplier !== 1;
+        if (activeAdjustment.multiplierFactor === 1 || changedMultiplier) {
+          unitFlipped = false;
+          revisedUnit = line.unit;
+        }
       }
       if (activeAdjustment.revisedQtyMilli !== undefined && activeAdjustment.revisedQtyMilli >= 0) {
         revisedQtyMilli = activeAdjustment.revisedQtyMilli;
