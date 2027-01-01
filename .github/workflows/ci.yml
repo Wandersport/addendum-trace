@@ -28,7 +28,12 @@ jobs:
         run: npm run eval
 
       - name: Verify offline eval JSON mode
-        run: node --disable-warning=ExperimentalWarning -e "import { execFileSync } from 'node:child_process'; const out = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/eval.ts', '--json'], { encoding: 'utf8' }); const r = JSON.parse(out); if (!r.ok || r.liveCallsExecuted !== 0 || !r.nonBmpUnicodeCheck?.passed) process.exit(1);"
+        run: |
+          node --disable-warning=ExperimentalWarning scripts/eval.ts --json > "$RUNNER_TEMP/eval.json"
+          node -e '
+            const r = require(process.argv[1]);
+            if (!r.ok || r.liveCallsExecuted !== 0 || !r.nonBmpUnicodeCheck?.passed) process.exit(1);
+          ' "$RUNNER_TEMP/eval.json"
 
       - name: Build and typecheck (including tests)
         run: npm run build
