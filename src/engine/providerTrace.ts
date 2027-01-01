@@ -1,11 +1,149 @@
-import type { TenderDocumentInput } from './types.ts';
+import type { NebiusProviderAdapter, TenderDocumentInput } from './types.ts';
 
 export const DEFAULT_NEBIUS_BASE_URL = 'https://api.tokenfactory.nebius.com/v1';
+export const DEFAULT_NEBIUS_TOKEN_FACTORY_BASE_URL = DEFAULT_NEBIUS_BASE_URL;
+// Never invent an undocumented Nebius AI Cloud endpoint; operators must supply it explicitly in local .env.
+export const DEFAULT_NEBIUS_AI_CLOUD_BASE_URL = '';
+export const ALLOWED_NEBIUS_TOKEN_FACTORY_ORIGIN = 'https://api.tokenfactory.nebius.com';
+export const ALLOWED_TAVILY_ORIGIN = 'https://api.tavily.com';
+
 export const DEFAULT_NEBIUS_FAST_MODEL = 'meta-llama/Llama-3.3-70B-Instruct';
 export const DEFAULT_NEBIUS_REASONING_MODEL = 'deepseek-ai/DeepSeek-R1';
+export const NEBIUS_MODEL_NEMOTRON_CANDIDATE = 'nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B';
 export const DEFAULT_TAVILY_URL = 'https://api.tavily.com/search';
 
+export interface SelectableModelOption {
+  id: string;
+  label: string;
+  modelId: string | null;
+  tierNote: string;
+  availability: 'pending_catalog_verification';
+  availabilityNote: string;
+  isCandidate: boolean;
+}
+
+export const SELECTABLE_MODEL_OPTIONS: readonly SelectableModelOption[] = [
+  {
+    id: 'tier_auto',
+    label: 'Tier-routed default (fast < 2 addenda, reasoning >= 2)',
+    modelId: null,
+    tierNote: 'Uses configured fast or reasoning model ID',
+    availability: 'pending_catalog_verification',
+    availabilityNote: 'Placeholder defaults pending live GET /v1/models verification; availability unverified.',
+    isCandidate: false,
+  },
+  {
+    id: NEBIUS_MODEL_NEMOTRON_CANDIDATE,
+    label: 'NVIDIA Nemotron 3 Nano 30B A3B',
+    modelId: NEBIUS_MODEL_NEMOTRON_CANDIDATE,
+    tierNote: 'Explicit Nemotron candidate for previews and server requests',
+    availability: 'pending_catalog_verification',
+    availabilityNote: 'Listed by Nebius. Verify access and pricing for your endpoint before use.',
+    isCandidate: true,
+  },
+  {
+    id: DEFAULT_NEBIUS_FAST_MODEL,
+    label: 'Llama 3.3 70B Instruct (placeholder fast)',
+    modelId: DEFAULT_NEBIUS_FAST_MODEL,
+    tierNote: 'Explicit fast-tier placeholder ID',
+    availability: 'pending_catalog_verification',
+    availabilityNote: 'Placeholder ID pending live catalog verification; availability unverified.',
+    isCandidate: false,
+  },
+  {
+    id: DEFAULT_NEBIUS_REASONING_MODEL,
+    label: 'DeepSeek R1 (placeholder reasoning)',
+    modelId: DEFAULT_NEBIUS_REASONING_MODEL,
+    tierNote: 'Explicit reasoning-tier placeholder ID',
+    availability: 'pending_catalog_verification',
+    availabilityNote: 'Placeholder ID pending live catalog verification; availability unverified.',
+    isCandidate: false,
+  },
+];
+
+export const PROVIDER_ADAPTER_META: Record<
+  NebiusProviderAdapter,
+  {
+    id: NebiusProviderAdapter;
+    label: string;
+    defaultBaseUrl: string;
+    envApiKeyName: string;
+    envBaseUrlName: string;
+    envAllowedOriginsName: string | null;
+    originPolicySummary: string;
+  }
+> = {
+  token_factory: {
+    id: 'token_factory',
+    label: 'Nebius Token Factory',
+    defaultBaseUrl: DEFAULT_NEBIUS_TOKEN_FACTORY_BASE_URL,
+    envApiKeyName: 'NEBIUS_API_KEY',
+    envBaseUrlName: 'NEBIUS_BASE_URL',
+    envAllowedOriginsName: null,
+    originPolicySummary: `Strict origin ${ALLOWED_NEBIUS_TOKEN_FACTORY_ORIGIN} only, path /v1 or /v1/chat/completions, redirects prohibited.`,
+  },
+  ai_cloud: {
+    id: 'ai_cloud',
+    label: 'Nebius AI Cloud',
+    defaultBaseUrl: DEFAULT_NEBIUS_AI_CLOUD_BASE_URL,
+    envApiKeyName: 'NEBIUS_AI_CLOUD_API_KEY',
+    envBaseUrlName: 'NEBIUS_AI_CLOUD_BASE_URL',
+    envAllowedOriginsName: 'NEBIUS_AI_CLOUD_ALLOWED_ORIGINS',
+    originPolicySummary:
+      'No default URL assumed. Requires explicit NEBIUS_AI_CLOUD_BASE_URL and exact matching NEBIUS_AI_CLOUD_ALLOWED_ORIGINS on HTTPS *.nebius.com or *.nebius.ai (excluding api.tokenfactory.nebius.com), redirects prohibited.',
+  },
+};
+
 export const MAX_STANDARDS_PER_REQUEST = 25;
+
+// Shared cumulative USD hard ceiling across models, adapters, retries, restarts, and concurrent requests.
+export const NANO_USD_PER_USD = 1_000_000_000n;
+export const HARD_CEILING_USD_CAP_NANO = 1_000_000_000n; // Exact USD 1.00 hard ceiling.
+export const DEFAULT_USD_HARD_CAP = '1.00';
+export const HARD_CEILING_INPUT_USD_PER_1M_NANO = 100n * NANO_USD_PER_USD;
+export const HARD_CEILING_OUTPUT_USD_PER_1M_NANO = 500n * NANO_USD_PER_USD;
+export const HARD_CEILING_TAVILY_USD_PER_REQUEST_NANO = 1n * NANO_USD_PER_USD;
+
+export interface ModelRateEntry {
+  adapter: NebiusProviderAdapter;
+  model: string;
+  inputUsdPer1MNano: bigint;
+  outputUsdPer1MNano: bigint;
+  inputUsdPer1M: string;
+  outputUsdPer1M: string;
+}
+
+export interface SerializedModelRateEntry {
+  adapter: NebiusProviderAdapter;
+  model: string;
+  inputUsdPer1M: string;
+  outputUsdPer1M: string;
+}
+
+export interface ParsedModelRates {
+  valid: boolean;
+  errors: string[];
+  entries: Map<string, ModelRateEntry>;
+}
+
+export interface UsdBudgetSnapshot {
+  valid: boolean;
+  errors: string[];
+  durable: boolean;
+  ledgerState: 'ok' | 'corrupt' | 'unavailable' | 'in_memory_only';
+  hardCapUsd: string;
+  hardCapNanoUsd: string;
+  spentUsd: string;
+  spentNanoUsd: string;
+  reservedUsd: string;
+  reservedNanoUsd: string;
+  remainingUsd: string;
+  remainingNanoUsd: string;
+  activeReservationCount: number;
+  configuredModelRates: SerializedModelRateEntry[];
+  tavilyUsdPerRequest: string | null;
+  note: string;
+}
 
 // Fail-closed defaults: zero outbound provider calls unless explicitly configured on the server.
 export const DEFAULT_NEBIUS_MAX_REQUESTS = 0;
@@ -66,6 +204,7 @@ export interface BudgetSnapshot {
     tavilyRequests: number;
   };
   note: string;
+  usd?: UsdBudgetSnapshot;
 }
 
 export interface NebiusChatMessage {
@@ -96,6 +235,7 @@ export interface TokenEstimateBreakdown {
   framingOverheadTokens: number;
   safetyMarginTokens: number;
   estimatedInputTokens: number;
+  worstCaseInputTokens?: number;
   maxOutputTokens: number;
   totalReservedTokens: number;
   formulaSummary: string;
@@ -106,6 +246,8 @@ export interface ProviderReportedUsage {
   promptTokens: number | null;
   completionTokens: number | null;
   totalTokens: number | null;
+  overflowed?: boolean;
+  rawMaxTokens?: string | null;
 }
 
 export type ProviderAttemptOutcome =
@@ -121,12 +263,14 @@ export type ProviderAttemptOutcome =
   | 'blocked_invalid_budget'
   | 'blocked_request_limit'
   | 'blocked_token_budget'
+  | 'blocked_usd_cap'
   | 'blocked_invalid_endpoint'
   | 'blocked_per_request_cap';
 
 export interface ProviderTraceEntry {
   id: string;
   provider: 'nebius' | 'tavily';
+  adapter?: NebiusProviderAdapter;
   operation: string;
   endpoint: string;
   method: 'POST';
@@ -141,9 +285,13 @@ export interface ProviderTraceEntry {
   outcome: ProviderAttemptOutcome;
   httpStatus: number | null;
   estimatedInputTokens: number | null;
+  worstCaseInputTokens?: number | null;
   maxOutputTokens: number | null;
   reservedTokens: number | null;
   committedTokens: number | null;
+  reservedNanoUsd?: string | null;
+  committedNanoUsd?: string | null;
+  budgetReasonCode?: string | null;
   reportedUsage: ProviderReportedUsage | null;
   requestBody: NebiusChatRequestBody | TavilySearchRequestBody | null;
   message: string;
@@ -320,6 +468,10 @@ export function resolveBudgetConfig(input: BudgetConfigInput = {}): ResolvedBudg
   };
 }
 
+/**
+ * Non-USD in-memory helper retained for unit tests only.
+ * Server adapters exclusively enforce DurableBudgetLedger with USD $1.00 caps and rate checks.
+ */
 export class ServerBudgetLedger {
   readonly config: ResolvedBudgetConfig;
   private nebiusRequestsUsed = 0;
@@ -410,8 +562,11 @@ export class ServerBudgetLedger {
             : 0;
         // Charge at least the conservative reserve when outbound occurred so under-reported or missing usage cannot cause silent overspend.
         const committed = Math.max(totalReservedTokens, safeReported);
+        const nextCommitted = this.nebiusTokensCommitted + committed;
         this.nebiusRequestsUsed += 1;
-        this.nebiusTokensCommitted += committed;
+        this.nebiusTokensCommitted = Number.isSafeInteger(nextCommitted)
+          ? nextCommitted
+          : Number.MAX_SAFE_INTEGER;
         return { committedTokens: committed };
       },
     };
@@ -522,13 +677,32 @@ export class ServerBudgetLedger {
 }
 
 export const REDACTED_ENDPOINT_LABEL = '[invalid endpoint URL redacted]';
+export const UNCONFIGURED_AI_CLOUD_LABEL = '[unconfigured: set NEBIUS_AI_CLOUD_BASE_URL in local .env]';
+
+const FORBIDDEN_RATE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._\/:-]{0,127}$/;
+
+export function hasControlChars(raw: string): boolean {
+  return /[\u0000-\u001f\u007f]/.test(raw);
+}
+
+export function isValidModelId(raw: unknown): raw is string {
+  if (typeof raw !== 'string') {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || trimmed !== raw || trimmed.includes('..') || trimmed.includes('//')) {
+    return false;
+  }
+  return MODEL_ID_RE.test(trimmed);
+}
 
 export function isAllowedProviderEndpoint(raw: string): boolean {
   if (typeof raw !== 'string') {
     return false;
   }
   const trimmed = raw.trim();
-  if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) {
+  if (!trimmed || hasControlChars(trimmed)) {
     return false;
   }
   try {
@@ -555,8 +729,487 @@ export function isAllowedProviderEndpoint(raw: string): boolean {
   }
 }
 
+function isStrictChatCompletionsPath(pathname: string): boolean {
+  return pathname === '/v1' || pathname === '/v1/' || pathname === '/v1/chat/completions';
+}
+
+export function normalizeAndValidateChatEndpoint(
+  rawBaseUrl: string,
+  validateEndpoint: (endpointUrl: string) => boolean,
+): { ok: boolean; endpoint: string } {
+  const trimmed = rawBaseUrl.trim();
+  if (!trimmed || hasControlChars(trimmed) || !validateEndpoint(trimmed)) {
+    return { ok: false, endpoint: '' };
+  }
+  const parsed = new URL(trimmed);
+  const path = parsed.pathname === '/v1/' ? '/v1' : parsed.pathname;
+  const finalPath = path.endsWith('/chat/completions') ? path : `${path}/chat/completions`;
+  const endpoint = `${parsed.origin}${finalPath}`;
+  return { ok: validateEndpoint(endpoint), endpoint };
+}
+
+function isAllowedNebiusAiCloudHost(host: string): boolean {
+  if (!host || host.length > 253) {
+    return false;
+  }
+  const labels = host.split('.');
+  if (labels.length < 3) {
+    return false;
+  }
+  const labelRe = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+  if (!labels.every((label) => labelRe.test(label))) {
+    return false;
+  }
+  const isNebiusDomain = host.endsWith('.nebius.com') || host.endsWith('.nebius.ai');
+  if (!isNebiusDomain) {
+    return false;
+  }
+  const tokenFactoryHost = new URL(ALLOWED_NEBIUS_TOKEN_FACTORY_ORIGIN).hostname;
+  if (
+    host === tokenFactoryHost ||
+    host.endsWith(`.${tokenFactoryHost}`) ||
+    host.endsWith('.tokenfactory.nebius.com') ||
+    host === 'api.studio.nebius.ai' ||
+    host.endsWith('.studio.nebius.ai') ||
+    host === 'api.studio.nebius.com' ||
+    host.endsWith('.studio.nebius.com')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function isAllowedTokenFactoryEndpoint(raw: string): boolean {
+  if (typeof raw !== 'string') {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChars(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.origin !== ALLOWED_NEBIUS_TOKEN_FACTORY_ORIGIN ||
+      parsed.port !== '' ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.search !== '' ||
+      parsed.hash !== ''
+    ) {
+      return false;
+    }
+    return isStrictChatCompletionsPath(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function parseAiCloudAllowedOrigins(raw: unknown): {
+  valid: boolean;
+  origins: string[];
+  errors: string[];
+} {
+  if (raw === undefined || raw === null) {
+    return { valid: true, origins: [], errors: [] };
+  }
+  if (typeof raw !== 'string') {
+    return {
+      valid: false,
+      origins: [],
+      errors: ['NEBIUS_AI_CLOUD_ALLOWED_ORIGINS must be a comma-separated string of HTTPS origins.'],
+    };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { valid: true, origins: [], errors: [] };
+  }
+  const rawParts = trimmed.split(',');
+  const origins: string[] = [];
+  const errors: string[] = [];
+
+  for (const rawPart of rawParts) {
+    const part = rawPart.trim();
+    if (!part) {
+      errors.push('NEBIUS_AI_CLOUD_ALLOWED_ORIGINS must not contain empty comma-separated entries.');
+      continue;
+    }
+    if (hasControlChars(part)) {
+      errors.push('NEBIUS_AI_CLOUD_ALLOWED_ORIGINS contains control characters.');
+      continue;
+    }
+    try {
+      const parsed = new URL(part);
+      const host = parsed.hostname.toLowerCase();
+      if (
+        parsed.protocol !== 'https:' ||
+        parsed.port !== '' ||
+        parsed.username !== '' ||
+        parsed.password !== '' ||
+        parsed.search !== '' ||
+        parsed.hash !== '' ||
+        (parsed.pathname !== '' && parsed.pathname !== '/') ||
+        !isAllowedNebiusAiCloudHost(host)
+      ) {
+        errors.push(
+          'NEBIUS_AI_CLOUD_ALLOWED_ORIGINS entries must be exact HTTPS origins on *.nebius.com or *.nebius.ai (excluding tokenfactory and legacy studio hosts) with no path, credentials, query, or hash.',
+        );
+        continue;
+      }
+      if (!origins.includes(parsed.origin)) {
+        origins.push(parsed.origin);
+      }
+    } catch {
+      errors.push('NEBIUS_AI_CLOUD_ALLOWED_ORIGINS contains a malformed origin URL.');
+    }
+  }
+  return { valid: errors.length === 0, origins: errors.length === 0 ? origins : [], errors };
+}
+
+export function isAllowedNebiusAiCloudEndpoint(
+  raw: string,
+  allowedOrigins: readonly string[],
+): boolean {
+  if (typeof raw !== 'string' || !Array.isArray(allowedOrigins) || allowedOrigins.length === 0) {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChars(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.port !== '' ||
+      parsed.username !== '' ||
+      parsed.password !== '' ||
+      parsed.search !== '' ||
+      parsed.hash !== '' ||
+      !isAllowedNebiusAiCloudHost(host) ||
+      !allowedOrigins.includes(parsed.origin)
+    ) {
+      return false;
+    }
+    return isStrictChatCompletionsPath(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+export function isAllowedTavilyEndpoint(raw: string): boolean {
+  if (typeof raw !== 'string') {
+    return false;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || hasControlChars(trimmed)) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return (
+      parsed.protocol === 'https:' &&
+      parsed.origin === ALLOWED_TAVILY_ORIGIN &&
+      parsed.port === '' &&
+      parsed.username === '' &&
+      parsed.password === '' &&
+      parsed.search === '' &&
+      parsed.hash === '' &&
+      parsed.pathname === '/search'
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function ceilDivBigInt(numerator: bigint, denominator: bigint): bigint {
+  if (denominator <= 0n) {
+    throw new Error('Denominator must be positive in ceilDivBigInt.');
+  }
+  if (numerator <= 0n) {
+    return 0n;
+  }
+  return (numerator + denominator - 1n) / denominator;
+}
+
+export function parseUsdDecimalToNanoUsd(
+  raw: unknown,
+  label: string,
+  options: { maxNano?: bigint; allowZero?: boolean } = {},
+): { ok: true; nanoUsd: bigint; normalized: string } | { ok: false; error: string } {
+  const maxNano = options.maxNano ?? HARD_CEILING_USD_CAP_NANO;
+  const allowZero = options.allowZero === true;
+
+  let text: string;
+  if (typeof raw === 'string') {
+    text = raw.trim();
+  } else if (typeof raw === 'number') {
+    if (!Number.isFinite(raw) || Object.is(raw, -0)) {
+      return { ok: false, error: `${label} must be a finite positive decimal USD value.` };
+    }
+    text = String(raw);
+    if (/[eE]/.test(text)) {
+      return { ok: false, error: `${label} must not use scientific notation.` };
+    }
+  } else {
+    return { ok: false, error: `${label} must be a plain decimal USD string or number.` };
+  }
+
+  if (!/^\d+(?:\.\d{1,9})?$/.test(text)) {
+    return {
+      ok: false,
+      error: `${label} must be a non-negative plain decimal USD value with at most 9 decimal places.`,
+    };
+  }
+  const [wholeStr = '0', fracStr = ''] = text.split('.');
+  const nanoUsd =
+    BigInt(wholeStr) * NANO_USD_PER_USD + BigInt(fracStr.padEnd(9, '0'));
+  if (!allowZero && nanoUsd <= 0n) {
+    return { ok: false, error: `${label} must be strictly greater than 0.` };
+  }
+  if (nanoUsd < 0n || nanoUsd > maxNano) {
+    return {
+      ok: false,
+      error: `${label} (${formatNanoUsd(nanoUsd)}) exceeds allowed hard ceiling (${formatNanoUsd(maxNano)}).`,
+    };
+  }
+  return { ok: true, nanoUsd, normalized: formatNanoUsd(nanoUsd) };
+}
+
+export function formatNanoUsd(raw: bigint | number | string): string {
+  let nano: bigint;
+  try {
+    nano = typeof raw === 'bigint' ? raw : BigInt(raw);
+  } catch {
+    return '$0.00';
+  }
+  const neg = nano < 0n;
+  const abs = neg ? -nano : nano;
+  const whole = abs / NANO_USD_PER_USD;
+  const fracAll = (abs % NANO_USD_PER_USD).toString().padStart(9, '0');
+  const trimmed = fracAll.replace(/0+$/, '');
+  const frac = trimmed.length < 2 ? fracAll.slice(0, 2) : trimmed;
+  return `${neg ? '-' : ''}$${whole.toString()}.${frac}`;
+}
+
+export function makeModelRateKey(adapter: NebiusProviderAdapter, model: string): string {
+  return `${adapter}:${model}`;
+}
+
+export function parseModelRatesConfig(raw: unknown): ParsedModelRates {
+  const entries = new Map<string, ModelRateEntry>();
+  if (raw === undefined || raw === null) {
+    return { valid: true, errors: [], entries };
+  }
+  let parsed: unknown;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { valid: true, errors: [], entries };
+    }
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return {
+        valid: false,
+        errors: ['PROVIDER_MODEL_RATES_JSON is not valid JSON. Unknown rates remain disabled.'],
+        entries: new Map(),
+      };
+    }
+  } else {
+    parsed = raw;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return {
+      valid: false,
+      errors: ['PROVIDER_MODEL_RATES_JSON must be a JSON object keyed by "<adapter>:<model>".'],
+      entries: new Map(),
+    };
+  }
+
+  const errors: string[] = [];
+  const obj = parsed as Record<string, unknown>;
+  for (const key of Object.keys(obj)) {
+    if (FORBIDDEN_RATE_KEYS.has(key)) {
+      errors.push(`Forbidden key "${key}" in model rates config.`);
+      continue;
+    }
+    const colonIdx = key.indexOf(':');
+    if (colonIdx <= 0) {
+      errors.push(`Model rate key "${key}" must use explicit "<adapter>:<model>" format.`);
+      continue;
+    }
+    const adapterRaw = key.slice(0, colonIdx);
+    const model = key.slice(colonIdx + 1);
+    if (adapterRaw !== 'token_factory' && adapterRaw !== 'ai_cloud') {
+      errors.push(`Model rate key "${key}" has unsupported adapter "${adapterRaw}".`);
+      continue;
+    }
+    if (!isValidModelId(model)) {
+      errors.push(`Model rate key "${key}" has invalid model ID.`);
+      continue;
+    }
+    const entryRaw = obj[key];
+    if (!entryRaw || typeof entryRaw !== 'object' || Array.isArray(entryRaw)) {
+      errors.push(`Model rate "${key}" must be an object with inputUsdPer1M and outputUsdPer1M.`);
+      continue;
+    }
+    const record = entryRaw as Record<string, unknown>;
+    const inCheck = parseUsdDecimalToNanoUsd(record['inputUsdPer1M'], `${key}.inputUsdPer1M`, {
+      maxNano: HARD_CEILING_INPUT_USD_PER_1M_NANO,
+      allowZero: false,
+    });
+    const outCheck = parseUsdDecimalToNanoUsd(record['outputUsdPer1M'], `${key}.outputUsdPer1M`, {
+      maxNano: HARD_CEILING_OUTPUT_USD_PER_1M_NANO,
+      allowZero: false,
+    });
+    if (!inCheck.ok) errors.push(inCheck.error);
+    if (!outCheck.ok) errors.push(outCheck.error);
+    if (inCheck.ok && outCheck.ok) {
+      entries.set(key, {
+        adapter: adapterRaw,
+        model,
+        inputUsdPer1MNano: inCheck.nanoUsd,
+        outputUsdPer1MNano: outCheck.nanoUsd,
+        inputUsdPer1M: inCheck.normalized,
+        outputUsdPer1M: outCheck.normalized,
+      });
+    }
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    entries: errors.length === 0 ? entries : new Map(),
+  };
+}
+
+export function serializeModelRates(entries: Map<string, ModelRateEntry>): SerializedModelRateEntry[] {
+  return [...entries.values()]
+    .map((entry) => ({
+      adapter: entry.adapter,
+      model: entry.model,
+      inputUsdPer1M: entry.inputUsdPer1M,
+      outputUsdPer1M: entry.outputUsdPer1M,
+    }))
+    .sort((a, b) => `${a.adapter}:${a.model}`.localeCompare(`${b.adapter}:${b.model}`));
+}
+
+export function computeTokensCostNanoUsd(tokens: number | bigint, usdPer1MNano: bigint): bigint {
+  let tokenBig: bigint;
+  if (typeof tokens === 'bigint') {
+    if (tokens < 0n) {
+      throw new Error('Token count must be a non-negative integer.');
+    }
+    tokenBig = tokens;
+  } else {
+    if (!Number.isSafeInteger(tokens) || tokens < 0) {
+      throw new Error('Token count must be a non-negative safe integer.');
+    }
+    tokenBig = BigInt(tokens);
+  }
+  if (tokenBig === 0n) {
+    return 0n;
+  }
+  if (usdPer1MNano <= 0n) {
+    throw new Error('Rate per 1M tokens must be strictly positive.');
+  }
+  return ceilDivBigInt(tokenBig * usdPer1MNano, 1_000_000n);
+}
+
+export function computeWorstCaseLlmCostNanoUsd(
+  breakdown: TokenEstimateBreakdown,
+  rate: ModelRateEntry,
+): bigint {
+  // Worst case assumes 1 token per UTF-8 byte plus framing/safety overhead plus full max_tokens output.
+  const worstCaseIn =
+    breakdown.worstCaseInputTokens ??
+    breakdown.totalUtf8Bytes + breakdown.framingOverheadTokens + breakdown.safetyMarginTokens;
+  const inputCost = computeTokensCostNanoUsd(worstCaseIn, rate.inputUsdPer1MNano);
+  const outputCost = computeTokensCostNanoUsd(breakdown.maxOutputTokens, rate.outputUsdPer1MNano);
+  return inputCost + outputCost;
+}
+
+export function computeReportedLlmCostNanoUsd(
+  usage: ProviderReportedUsage | null,
+  rate: ModelRateEntry,
+): bigint {
+  if (!usage) {
+    return 0n;
+  }
+  const worstRate =
+    rate.inputUsdPer1MNano >= rate.outputUsdPer1MNano
+      ? rate.inputUsdPer1MNano
+      : rate.outputUsdPer1MNano;
+  if (usage.overflowed) {
+    if (typeof usage.rawMaxTokens === 'string' && /^\d+$/.test(usage.rawMaxTokens)) {
+      const overflowCost = computeTokensCostNanoUsd(BigInt(usage.rawMaxTokens), worstRate);
+      return overflowCost > HARD_CEILING_USD_CAP_NANO ? overflowCost : HARD_CEILING_USD_CAP_NANO + 1n;
+    }
+    return HARD_CEILING_USD_CAP_NANO + 1n;
+  }
+  const hasPrompt = typeof usage.promptTokens === 'number' && Number.isSafeInteger(usage.promptTokens) && usage.promptTokens >= 0;
+  const hasCompletion =
+    typeof usage.completionTokens === 'number' &&
+    Number.isSafeInteger(usage.completionTokens) &&
+    usage.completionTokens >= 0;
+
+  let splitCost = 0n;
+  if (hasPrompt || hasCompletion) {
+    const pCost = hasPrompt ? computeTokensCostNanoUsd(usage.promptTokens!, rate.inputUsdPer1MNano) : 0n;
+    const cCost = hasCompletion
+      ? computeTokensCostNanoUsd(usage.completionTokens!, rate.outputUsdPer1MNano)
+      : 0n;
+    splitCost = pCost + cCost;
+  }
+
+  let totalOnlyCost = 0n;
+  if (typeof usage.totalTokens === 'number' && Number.isSafeInteger(usage.totalTokens) && usage.totalTokens > 0) {
+    if (!hasPrompt || !hasCompletion) {
+      // Price unsplit total tokens at the higher of input or output rate so cost is never understated.
+      totalOnlyCost = computeTokensCostNanoUsd(usage.totalTokens, worstRate);
+    } else {
+      const accounted = usage.promptTokens! + usage.completionTokens!;
+      if (usage.totalTokens > accounted) {
+        const extraTokens = usage.totalTokens - accounted;
+        totalOnlyCost = splitCost + computeTokensCostNanoUsd(extraTokens, worstRate);
+      }
+    }
+  }
+
+  return totalOnlyCost > splitCost ? totalOnlyCost : splitCost;
+}
+
+export function safeAdapterEndpointLabel(
+  raw: string,
+  policy: 'token_factory' | 'ai_cloud' | 'tavily',
+  allowedOrigins: readonly string[] = [],
+): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return REDACTED_ENDPOINT_LABEL;
+  }
+  if (policy === 'token_factory') {
+    return isAllowedTokenFactoryEndpoint(trimmed) ? trimmed : REDACTED_ENDPOINT_LABEL;
+  }
+  if (policy === 'tavily') {
+    return isAllowedTavilyEndpoint(trimmed) ? trimmed : REDACTED_ENDPOINT_LABEL;
+  }
+  return isAllowedNebiusAiCloudEndpoint(trimmed, allowedOrigins) ? trimmed : REDACTED_ENDPOINT_LABEL;
+}
+
 export function safeEndpointLabel(raw: string): string {
-  return isAllowedProviderEndpoint(raw) ? raw.trim() : REDACTED_ENDPOINT_LABEL;
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return REDACTED_ENDPOINT_LABEL;
+  }
+  if (isAllowedTokenFactoryEndpoint(trimmed) || isAllowedTavilyEndpoint(trimmed)) {
+    return trimmed;
+  }
+  return REDACTED_ENDPOINT_LABEL;
 }
 
 export function normalizeNebiusEndpoint(baseUrl: string): string {
@@ -657,6 +1310,7 @@ export function estimateNebiusPayloadTokens(payload: NebiusChatRequestBody): Tok
   const rawEstimate = baseContentTokens + framingOverheadTokens;
   const safetyMarginTokens = Math.ceil(rawEstimate * 0.15) + 32;
   const estimatedInputTokens = rawEstimate + safetyMarginTokens;
+  const worstCaseInputTokens = totalUtf8Bytes + framingOverheadTokens + safetyMarginTokens;
   const maxOutputTokens = payload.max_tokens;
   const totalReservedTokens = estimatedInputTokens + maxOutputTokens;
 
@@ -668,6 +1322,7 @@ export function estimateNebiusPayloadTokens(payload: NebiusChatRequestBody): Tok
     framingOverheadTokens,
     safetyMarginTokens,
     estimatedInputTokens,
+    worstCaseInputTokens,
     maxOutputTokens,
     totalReservedTokens,
     formulaSummary: 'ceil(utf8Bytes / 2) + (12 per msg + 16) + ceil(15% margin + 32) + max_tokens',
@@ -680,16 +1335,24 @@ export function extractNebiusUsage(raw: unknown): ProviderReportedUsage | null {
     return null;
   }
   const usage = raw as Record<string, unknown>;
-  const pickInt = (key: string): { value: number | null; overflowed: boolean } => {
+  const pickInt = (key: string): { value: number | null; overflowed: boolean; rawBig: bigint | null } => {
     const val = usage[key];
     if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
-      return { value: null, overflowed: false };
+      return { value: null, overflowed: false, rawBig: null };
     }
     const ceiled = Math.ceil(val);
     if (!Number.isSafeInteger(ceiled)) {
-      return { value: null, overflowed: true };
+      let rawBig: bigint | null = null;
+      try {
+        if (Number.isFinite(ceiled)) {
+          rawBig = BigInt(ceiled);
+        }
+      } catch {
+        rawBig = null;
+      }
+      return { value: null, overflowed: true, rawBig };
     }
-    return { value: ceiled, overflowed: false };
+    return { value: ceiled, overflowed: false, rawBig: BigInt(ceiled) };
   };
   const p = pickInt('prompt_tokens');
   const c = pickInt('completion_tokens');
@@ -699,21 +1362,44 @@ export function extractNebiusUsage(raw: unknown): ProviderReportedUsage | null {
   const totalRaw = t.value;
 
   let summed: number | null = null;
+  let sumOverflowed = false;
+  let maxBig: bigint | null = null;
+  for (const candidate of [p.rawBig, c.rawBig, t.rawBig]) {
+    if (candidate !== null && (maxBig === null || candidate > maxBig)) {
+      maxBig = candidate;
+    }
+  }
+  if (p.rawBig !== null || c.rawBig !== null) {
+    const sumBig = (p.rawBig ?? 0n) + (c.rawBig ?? 0n);
+    if (maxBig === null || sumBig > maxBig) {
+      maxBig = sumBig;
+    }
+  }
   if (!p.overflowed && !c.overflowed && (promptTokens !== null || completionTokens !== null)) {
     const candidate = (promptTokens ?? 0) + (completionTokens ?? 0);
     if (Number.isSafeInteger(candidate)) {
       summed = candidate;
+    } else {
+      sumOverflowed = true;
     }
   }
+  const overflowed = p.overflowed || c.overflowed || t.overflowed || sumOverflowed;
   const totalTokens =
-    totalRaw !== null && summed !== null
-      ? Math.max(totalRaw, summed)
-      : (totalRaw ?? summed);
+    overflowed
+      ? null
+      : totalRaw !== null && summed !== null
+        ? Math.max(totalRaw, summed)
+        : (totalRaw ?? summed);
 
-  if (promptTokens === null && completionTokens === null && totalTokens === null) {
+  if (promptTokens === null && completionTokens === null && totalTokens === null && !overflowed) {
     return null;
   }
-  return { promptTokens, completionTokens, totalTokens };
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    ...(overflowed ? { overflowed: true, rawMaxTokens: maxBig ? maxBig.toString() : null } : {}),
+  };
 }
 
 export function buildTavilySearchQuery(standardCode: string): string {
@@ -770,16 +1456,24 @@ export function buildOfflineProviderPreview(params: {
   addenda: TenderDocumentInput[];
   boqLineIds: string[];
   standards: Array<{ code: string; clauseIds: string[] }>;
+  nebiusProvider?: NebiusProviderAdapter;
   nebiusBaseUrl?: string;
+  aiCloudEndpointAllowed?: boolean;
   fastModel?: string;
   reasoningModel?: string;
+  selectedModel?: string;
   maxOutputTokens?: number;
   tavilyEndpointUrl?: string;
 }): OfflineProviderPreview {
+  const provider = params.nebiusProvider ?? 'token_factory';
   const tier = selectNebiusModelTier(params.addenda.length);
   const fastModel = (params.fastModel ?? '').trim() || DEFAULT_NEBIUS_FAST_MODEL;
   const reasoningModel = (params.reasoningModel ?? '').trim() || DEFAULT_NEBIUS_REASONING_MODEL;
-  const model = tier === 'reasoning' ? reasoningModel : fastModel;
+  const explicitModel =
+    typeof params.selectedModel === 'string' && isValidModelId(params.selectedModel.trim())
+      ? params.selectedModel.trim()
+      : null;
+  const model = explicitModel ?? (tier === 'reasoning' ? reasoningModel : fastModel);
   const maxOutputTokens =
     typeof params.maxOutputTokens === 'number' &&
     Number.isInteger(params.maxOutputTokens) &&
@@ -808,13 +1502,32 @@ export function buildOfflineProviderPreview(params: {
   const attempt1Estimate = estimateNebiusPayloadTokens(attempt1Body);
   const attempt2RetryEstimate = estimateNebiusPayloadTokens(attempt2RetryBody);
 
-  const nebiusBaseUrl = (params.nebiusBaseUrl ?? '').trim() || DEFAULT_NEBIUS_BASE_URL;
+  const rawBaseUrl = (params.nebiusBaseUrl ?? '').trim();
+  let nebiusEndpoint: string;
+  if (provider === 'ai_cloud') {
+    if (!rawBaseUrl || rawBaseUrl === UNCONFIGURED_AI_CLOUD_LABEL) {
+      nebiusEndpoint = UNCONFIGURED_AI_CLOUD_LABEL;
+    } else if (params.aiCloudEndpointAllowed === false) {
+      nebiusEndpoint = REDACTED_ENDPOINT_LABEL;
+    } else {
+      const normalized = rawBaseUrl.replace(/\/+$/, '');
+      if (isAllowedProviderEndpoint(normalized)) {
+        nebiusEndpoint = normalized.endsWith('/chat/completions')
+          ? normalized
+          : `${normalized}/chat/completions`;
+      } else {
+        nebiusEndpoint = REDACTED_ENDPOINT_LABEL;
+      }
+    }
+  } else {
+    nebiusEndpoint = normalizeNebiusEndpoint(rawBaseUrl || DEFAULT_NEBIUS_BASE_URL);
+  }
   const tavilyEndpointUrl = (params.tavilyEndpointUrl ?? '').trim() || DEFAULT_TAVILY_URL;
 
   return {
     mode: 'offline_preview',
     nebius: {
-      endpoint: normalizeNebiusEndpoint(nebiusBaseUrl),
+      endpoint: nebiusEndpoint,
       tier,
       model,
       maxOutputTokens,

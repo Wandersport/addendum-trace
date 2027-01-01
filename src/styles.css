@@ -838,6 +838,7 @@ select {
   display: flex;
   flex-direction: column;
   gap: 4px;
+  min-width: 0;
   font-size: 11.5px;
   font-weight: 600;
   color: var(--ink-muted);
@@ -850,6 +851,9 @@ select {
 .field input,
 .field textarea,
 .field select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
   padding: 6px 8px;
   border: 1px solid var(--border-strong);
   background: var(--surface);
@@ -1184,6 +1188,64 @@ select {
   flex-wrap: wrap;
   gap: 10px;
   align-items: flex-end;
+}
+
+.adapter-select-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.model-meta-note {
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  padding: 8px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--ink-muted);
+}
+
+.preview-model-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--border);
+  font-size: 12px;
+}
+
+.preview-inline-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.preview-inline-field select {
+  padding: 3px 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 12px;
+  border-radius: 2px;
+  max-width: 310px;
+}
+
+.preview-model-note {
+  color: var(--ink-muted);
+  font-size: 11.5px;
+}
+
+@media (max-width: 720px) {
+  .adapter-select-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .preview-inline-field select {
+    max-width: 220px;
+  }
 }
 
 .checkbox-row {

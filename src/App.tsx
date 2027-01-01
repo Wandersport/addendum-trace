@@ -16,14 +16,19 @@ import { formatBps, formatCents } from './engine/money.ts';
 import { traceTender } from './engine/tracer.ts';
 import {
   DEFAULT_NEBIUS_BASE_URL,
+  DEFAULT_NEBIUS_FAST_MODEL,
+  DEFAULT_NEBIUS_REASONING_MODEL,
   DEFAULT_TAVILY_URL,
-  safeEndpointLabel,
+  safeAdapterEndpointLabel,
+  SELECTABLE_MODEL_OPTIONS,
+  UNCONFIGURED_AI_CLOUD_LABEL,
   type BudgetSnapshot,
   type ProviderTraceSnapshot,
 } from './engine/providerTrace.ts';
 import type {
   BoqLineAdjustment,
   ExternalStandardEvidence,
+  NebiusProviderAdapter,
   ReviewDecision,
   TenderCaseDefinition,
   TraceRequest,
@@ -126,6 +131,8 @@ function buildTraceRequestFromDraft(
     lineAdjustments?: Record<string, BoqLineAdjustment>;
     useOfflineSampleFixtures?: boolean;
     useNebius?: boolean;
+    nebiusProvider?: NebiusProviderAdapter;
+    selectedModel?: string;
     lookupStandards?: boolean;
     boqCsvOverride?: string;
   },
@@ -146,6 +153,8 @@ function buildTraceRequestFromDraft(
     useOfflineSampleFixtures: Boolean(opts.useOfflineSampleFixtures),
     externalStandards: opts.useOfflineSampleFixtures ? fixtures : undefined,
     useNebius: Boolean(opts.useNebius),
+    nebiusProvider: opts.nebiusProvider,
+    selectedModel: opts.selectedModel,
     lookupStandards: Boolean(opts.lookupStandards),
   };
 }
@@ -174,7 +183,13 @@ function downloadTextFile(filename: string, content: string, mimeType: string): 
 function buildTraceRequest(
   state: CaseWorkspaceState,
   fixtures: ExternalStandardEvidence[],
-  options: { useNebius?: boolean; lookupStandards?: boolean; boqCsvOverride?: string } = {},
+  options: {
+    useNebius?: boolean;
+    nebiusProvider?: NebiusProviderAdapter;
+    selectedModel?: string;
+    lookupStandards?: boolean;
+    boqCsvOverride?: string;
+  } = {},
 ): TraceRequest {
   return buildTraceRequestFromDraft(state.draft, fixtures, {
     targetMarginBps: state.targetMarginBps,
@@ -182,6 +197,8 @@ function buildTraceRequest(
     lineAdjustments: state.lineAdjustments,
     useOfflineSampleFixtures: state.useOfflineSampleFixtures,
     useNebius: options.useNebius,
+    nebiusProvider: options.nebiusProvider,
+    selectedModel: options.selectedModel,
     lookupStandards: options.lookupStandards,
     boqCsvOverride: options.boqCsvOverride,
   });
@@ -199,6 +216,8 @@ export function App() {
   const [exportNotice, setExportNotice] = useState('');
 
   const [serverUrl, setServerUrl] = useState('http://127.0.0.1:8787');
+  const [nebiusProvider, setNebiusProvider] = useState<NebiusProviderAdapter>('token_factory');
+  const [selectedModelOption, setSelectedModelOption] = useState<string>('tier_auto');
   const [useNebius, setUseNebius] = useState(false);
   const [lookupStandards, setLookupStandards] = useState(false);
   const [serverHealth, setServerHealth] = useState<ServerHealthSnapshot | null>(null);
@@ -299,6 +318,45 @@ export function App() {
     });
     setExportNotice('');
   };
+
+  const markAllServerResultsStale = () => {
+    bumpCaseEpoch(activeCaseIdRef.current);
+    setStore((prev) => {
+      let changed = false;
+      const next: Record<string, CaseWorkspaceState> = { ...prev };
+      for (const [id, item] of Object.entries(prev)) {
+        bumpCaseEpoch(id);
+        if (item.serverResult) {
+          next[id] = { ...item, serverResult: null, serverStale: true };
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  };
+
+  const handleChangeUseNebius = (checked: boolean) => {
+    setUseNebius(checked);
+    bumpCaseEpoch(activeCaseIdRef.current);
+  };
+
+  const handleChangeLookupStandards = (checked: boolean) => {
+    setLookupStandards(checked);
+    bumpCaseEpoch(activeCaseIdRef.current);
+  };
+
+  const handleChangeNebiusProvider = (nextProvider: NebiusProviderAdapter) => {
+    setNebiusProvider(nextProvider);
+    markAllServerResultsStale();
+  };
+
+  const handleChangeSelectedModelOption = (nextOption: string) => {
+    setSelectedModelOption(nextOption);
+    markAllServerResultsStale();
+  };
+
+  const effectiveSelectedModel =
+    selectedModelOption === 'tier_auto' ? undefined : selectedModelOption;
 
   const handleChangeServerUrl = (nextUrl: string) => {
     const prevBase = serverUrlRef.current;
@@ -515,21 +573,24 @@ export function App() {
       }
       const keepNewerBudget = budgetSeqRef.current > startBudgetSeq;
       const safeNebiusUrl = String(data.nebiusBaseUrl ?? '').trim()
-        ? safeEndpointLabel(String(data.nebiusBaseUrl))
+        ? safeAdapterEndpointLabel(String(data.nebiusBaseUrl), 'token_factory')
         : DEFAULT_NEBIUS_BASE_URL;
       const safeTavilyUrl = String(data.tavilyEndpointUrl ?? '').trim()
-        ? safeEndpointLabel(String(data.tavilyEndpointUrl))
+        ? safeAdapterEndpointLabel(String(data.tavilyEndpointUrl), 'tavily')
         : DEFAULT_TAVILY_URL;
 
       setServerHealth((prev) => ({
         ok: true,
         service: data.service!,
         nebiusConfigured: Boolean(data.nebiusConfigured),
+        nebiusAiCloudConfigured: Boolean(data.nebiusAiCloudConfigured),
         tavilyConfigured: Boolean(data.tavilyConfigured),
         nebiusBaseUrl: safeNebiusUrl,
+        nebiusAiCloudBaseUrl: data.nebiusAiCloudBaseUrl,
         tavilyEndpointUrl: safeTavilyUrl,
         configuredModelFast: String(data.configuredModelFast ?? ''),
         configuredModelReasoning: String(data.configuredModelReasoning ?? ''),
+        adapters: data.adapters,
         budget: keepNewerBudget
           ? (prev?.budget ?? latestServerBudgetRef.current ?? data.budget)
           : data.budget,
@@ -586,6 +647,8 @@ export function App() {
       }
       const reqBody = buildTraceRequest(reqState, reqFixtures, {
         useNebius,
+        nebiusProvider,
+        selectedModel: effectiveSelectedModel,
         lookupStandards,
         boqCsvOverride,
       });
@@ -731,11 +794,11 @@ export function App() {
   const s = activeTrace.summary;
   const spanAllExact = activeTrace.spanValidation.invalidSpans === 0;
   const modeLabel =
-    activeTrace.integration.engineMode === 'server-nebius-tavily'
-      ? 'Server + opt-in integrations'
+    activeTrace.integration.engineMode === 'deterministic-local'
+      ? 'Offline deterministic'
       : activeTrace.integration.engineMode === 'server-deterministic'
         ? 'Server deterministic'
-        : 'Offline deterministic';
+        : 'Server + opt-in integrations';
 
   const currentBoqLineIds = useMemo(
     () => localTrace.lines.map((line) => line.lineId),
@@ -859,6 +922,40 @@ export function App() {
           </div>
 
           <p className="case-scenario">{activeState.draft.scenarioSummary}</p>
+
+          <div className="preview-model-bar" aria-label="Provider adapter and model selection for request previews and server">
+            <label className="preview-inline-field">
+              <span>Adapter</span>
+              <select
+                aria-label="Preview and server provider adapter"
+                value={nebiusProvider}
+                onChange={(e) => handleChangeNebiusProvider(e.target.value as NebiusProviderAdapter)}
+              >
+                <option value="token_factory">Nebius Token Factory</option>
+                <option value="ai_cloud">Nebius AI Cloud</option>
+              </select>
+            </label>
+            <label className="preview-inline-field">
+              <span>Model</span>
+              <select
+                aria-label="Preview and server model"
+                value={selectedModelOption}
+                onChange={(e) => handleChangeSelectedModelOption(e.target.value)}
+              >
+                {SELECTABLE_MODEL_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span className="preview-model-note">
+              {nebiusProvider === 'ai_cloud' && !serverHealth?.adapters?.ai_cloud.endpointConfigured
+                ? 'AI Cloud endpoint unconfigured (set in local .env); '
+                : ''}
+              Catalog verification pending; availability unverified. Hard $1.00 shared cap when live.
+            </span>
+          </div>
         </div>
       </section>
 
@@ -1416,10 +1513,14 @@ export function App() {
             <ServerPanel
               serverUrl={serverUrl}
               onChangeServerUrl={handleChangeServerUrl}
+              nebiusProvider={nebiusProvider}
+              onChangeNebiusProvider={handleChangeNebiusProvider}
+              selectedModelOption={selectedModelOption}
+              onChangeSelectedModelOption={handleChangeSelectedModelOption}
               useNebius={useNebius}
-              onChangeUseNebius={setUseNebius}
+              onChangeUseNebius={handleChangeUseNebius}
               lookupStandards={lookupStandards}
-              onChangeLookupStandards={setLookupStandards}
+              onChangeLookupStandards={handleChangeLookupStandards}
               useOfflineSampleFixtures={activeState.useOfflineSampleFixtures}
               onChangeUseOfflineSampleFixtures={(checked) =>
                 applyLocalMutation((prev) => ({
@@ -1428,6 +1529,7 @@ export function App() {
                 }))
               }
               health={serverHealth}
+              effectiveBudget={effectiveServerBudget}
               integration={activeTrace.integration}
               serverActive={serverActive}
               serverStale={activeState.serverStale}
@@ -1465,18 +1567,42 @@ export function App() {
         boqLineIds={currentBoqLineIds}
         standards={currentStandardRefs}
         useNebius={useNebius}
+        nebiusProvider={nebiusProvider}
         lookupStandards={lookupStandards}
         serverHealthBudget={effectiveServerBudget}
-        serverHealthModels={
-          serverHealth
-            ? {
-                baseUrl: serverHealth.nebiusBaseUrl,
-                tavilyEndpointUrl: serverHealth.tavilyEndpointUrl,
-                fastModel: serverHealth.configuredModelFast,
-                reasoningModel: serverHealth.configuredModelReasoning,
-              }
-            : null
-        }
+        serverHealthModels={{
+          baseUrl:
+            nebiusProvider === 'ai_cloud'
+              ? serverHealth?.adapters?.ai_cloud.endpointConfigured
+                ? serverHealth.adapters.ai_cloud.baseUrl
+                : UNCONFIGURED_AI_CLOUD_LABEL
+              : serverHealth?.adapters?.token_factory.baseUrl ??
+                serverHealth?.nebiusBaseUrl ??
+                DEFAULT_NEBIUS_BASE_URL,
+          endpointConfigured:
+            nebiusProvider === 'ai_cloud'
+              ? Boolean(serverHealth?.adapters?.ai_cloud.endpointConfigured)
+              : true,
+          endpointAllowed:
+            nebiusProvider === 'ai_cloud'
+              ? serverHealth?.adapters?.ai_cloud.endpointAllowed
+              : serverHealth?.adapters?.token_factory.endpointAllowed,
+          tavilyEndpointUrl: serverHealth?.tavilyEndpointUrl,
+          fastModel:
+            effectiveSelectedModel ??
+            (nebiusProvider === 'ai_cloud'
+              ? serverHealth?.adapters?.ai_cloud.fastModel
+              : serverHealth?.adapters?.token_factory.fastModel ??
+                serverHealth?.configuredModelFast) ??
+            DEFAULT_NEBIUS_FAST_MODEL,
+          reasoningModel:
+            effectiveSelectedModel ??
+            (nebiusProvider === 'ai_cloud'
+              ? serverHealth?.adapters?.ai_cloud.reasoningModel
+              : serverHealth?.adapters?.token_factory.reasoningModel ??
+                serverHealth?.configuredModelReasoning) ??
+            DEFAULT_NEBIUS_REASONING_MODEL,
+        }}
         liveTrace={drawerLiveTrace}
         liveTraceBudgetMatchesUrl={Boolean(
           activeState.lastServerUrl && activeState.lastServerUrl === currentServerBase,

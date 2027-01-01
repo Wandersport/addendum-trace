@@ -6,13 +6,14 @@
   "license": "MIT",
   "description": "Public tender addendum impact tracer with deterministic integer-cents recosting, exact Unicode citation spans, chained override tracking, and optional server-side Nebius Token Factory and Tavily integration.",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18.0"
   },
   "scripts": {
     "dev": "vite",
     "server": "node --disable-warning=ExperimentalWarning server/index.ts",
+    "eval": "node --disable-warning=ExperimentalWarning scripts/eval.ts",
     "test": "node --disable-warning=ExperimentalWarning --test src/engine/*.test.ts server/*.test.ts",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.server.json --noEmit && tsc -p tsconfig.tests.json --noEmit",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview"
   },

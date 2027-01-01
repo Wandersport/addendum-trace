@@ -114,6 +114,9 @@ export function DiffView({
           {finding.source === 'nebius_token_factory' && (
             <span className="pill chained">Token Factory candidate</span>
           )}
+          {finding.source === 'nebius_ai_cloud' && (
+            <span className="pill chained">AI Cloud candidate</span>
+          )}
         </div>
         <p className="diff-summary">{finding.summary}</p>
         <div className="diff-meta-strip">

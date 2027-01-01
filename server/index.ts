@@ -14,13 +14,28 @@ import type {
 } from '../src/engine/types.ts';
 import {
   DEFAULT_TAVILY_URL,
+  isAllowedNebiusAiCloudEndpoint,
+  isAllowedTokenFactoryEndpoint,
+  isValidModelId,
+  normalizeAndValidateChatEndpoint,
+  parseAiCloudAllowedOrigins,
   resolveBudgetConfig,
-  safeEndpointLabel,
-  ServerBudgetLedger,
+  safeAdapterEndpointLabel,
+  SELECTABLE_MODEL_OPTIONS,
   summarizeTraceAttempts,
+  UNCONFIGURED_AI_CLOUD_LABEL,
   type BudgetConfigInput,
   type ProviderTraceEntry,
 } from '../src/engine/providerTrace.ts';
+import {
+  DEFAULT_LEDGER_PATH,
+  DurableBudgetLedger,
+} from './durableLedger.ts';
+import { loadLocalEnvFile } from './env.ts';
+import {
+  analyzeWithNebiusAiCloud,
+  DEFAULT_NEBIUS_AI_CLOUD_BASE_URL,
+} from './nebiusAiCloudClient.ts';
 import {
   analyzeWithNebiusTokenFactory,
   DEFAULT_NEBIUS_BASE_URL,
@@ -68,9 +83,19 @@ export interface ServerConfig {
   nebiusBaseUrl?: string;
   nebiusFastModel?: string;
   nebiusReasoningModel?: string;
+  nebiusAiCloudApiKey?: string;
+  nebiusAiCloudBaseUrl?: string;
+  nebiusAiCloudAllowedOrigins?: string | string[];
+  nebiusAiCloudFastModel?: string;
+  nebiusAiCloudReasoningModel?: string;
   tavilyApiKey?: string;
   tavilyEndpointUrl?: string;
   budget?: BudgetConfigInput;
+  usdHardCap?: unknown;
+  modelRatesJson?: unknown;
+  tavilyUsdPerRequest?: unknown;
+  ledgerPath?: string;
+  lockTimeoutMs?: number;
   fetchImpl?: typeof fetch;
 }
 
@@ -585,6 +610,48 @@ function validateTraceRequest(
     };
   }
 
+  for (const forbiddenOverride of [
+    'apiKey',
+    'nebiusApiKey',
+    'nebiusAiCloudApiKey',
+    'tavilyApiKey',
+    'usdHardCap',
+    'usdCap',
+    'modelRates',
+    'modelRatesJson',
+    'tavilyUsdPerRequest',
+    'ledgerPath',
+  ]) {
+    if (raw[forbiddenOverride] !== undefined) {
+      return {
+        ok: false,
+        error: `Client-supplied "${forbiddenOverride}" is not accepted. Configure keys, rates, and caps only in local server .env.`,
+      };
+    }
+  }
+
+  let nebiusProvider: 'token_factory' | 'ai_cloud' = 'token_factory';
+  if (raw['nebiusProvider'] !== undefined) {
+    if (raw['nebiusProvider'] !== 'token_factory' && raw['nebiusProvider'] !== 'ai_cloud') {
+      return {
+        ok: false,
+        error: 'nebiusProvider must be "token_factory" or "ai_cloud".',
+      };
+    }
+    nebiusProvider = raw['nebiusProvider'];
+  }
+
+  let selectedModel: string | undefined;
+  if (raw['selectedModel'] !== undefined && raw['selectedModel'] !== null && raw['selectedModel'] !== '') {
+    if (!isValidModelId(raw['selectedModel'])) {
+      return {
+        ok: false,
+        error: 'selectedModel must be a valid model identifier string (no whitespace, control chars, or path traversal).',
+      };
+    }
+    selectedModel = raw['selectedModel'];
+  }
+
   if (raw['useNebius'] !== undefined && typeof raw['useNebius'] !== 'boolean') {
     return { ok: false, error: 'useNebius must be an exact boolean.' };
   }
@@ -698,6 +765,8 @@ function validateTraceRequest(
       reviewDecisions: decisionsCheck.value,
       lineAdjustments: adjustmentsCheck.value,
       useNebius,
+      nebiusProvider,
+      selectedModel,
       lookupStandards,
       useOfflineSampleFixtures,
       externalStandards: fixturesCheck.value,
@@ -705,12 +774,16 @@ function validateTraceRequest(
   };
 }
 
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
 function pickBudgetInput(
   configBudget: BudgetConfigInput | undefined,
   field: keyof BudgetConfigInput,
   envKey: string,
 ): unknown {
-  if (configBudget && Object.prototype.hasOwnProperty.call(configBudget, field)) {
+  if (configBudget && hasOwn(configBudget, field)) {
     return configBudget[field];
   }
   return process.env[envKey];
@@ -725,23 +798,110 @@ function firstNonBlank(...values: Array<string | undefined>): string | undefined
   return undefined;
 }
 
+function pickConfigString(
+  config: ServerConfig,
+  key: keyof ServerConfig,
+  fallbackEnvKeys: string[],
+): string | undefined {
+  if (hasOwn(config, key)) {
+    const val = config[key];
+    return typeof val === 'string' ? val.trim() : undefined;
+  }
+  return firstNonBlank(...fallbackEnvKeys.map((k) => process.env[k]));
+}
+
+export function isAllowedLoopbackHost(raw: string | undefined): boolean {
+  if (typeof raw !== 'string') {
+    return false;
+  }
+  const normalized = raw.trim().toLowerCase();
+  return (
+    normalized === '127.0.0.1' ||
+    normalized === 'localhost' ||
+    normalized === '::1' ||
+    normalized === '[::1]'
+  );
+}
+
+export function normalizeLoopbackBindHost(raw: string): string {
+  const normalized = raw.trim().toLowerCase();
+  return normalized === '[::1]' ? '::1' : normalized;
+}
+
+export function resolveServerPort(
+  raw: string | undefined,
+): { ok: true; port: number } | { ok: false; error: string } {
+  if (raw === undefined) {
+    return { ok: true, port: 8787 };
+  }
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    return { ok: false, error: 'PORT must be a non-empty integer between 1 and 65535.' };
+  }
+  const num = Number(trimmed);
+  if (!Number.isSafeInteger(num) || num < 1 || num > 65535) {
+    return { ok: false, error: 'PORT must be between 1 and 65535.' };
+  }
+  return { ok: true, port: num };
+}
+
+function sanitizeConfiguredModelId(raw: string): { label: string; valid: boolean } {
+  return isValidModelId(raw) ? { label: raw, valid: true } : { label: '[invalid model redacted]', valid: false };
+}
+
 export function createAddendumTraceServer(config: ServerConfig = {}): Server {
-  const nebiusApiKey = config.nebiusApiKey ?? process.env['NEBIUS_API_KEY'];
+  const nebiusApiKey = hasOwn(config, 'nebiusApiKey') ? config.nebiusApiKey : process.env['NEBIUS_API_KEY'];
   const nebiusBaseUrl =
-    firstNonBlank(config.nebiusBaseUrl, process.env['NEBIUS_BASE_URL']) ?? DEFAULT_NEBIUS_BASE_URL;
+    pickConfigString(config, 'nebiusBaseUrl', ['NEBIUS_BASE_URL']) || DEFAULT_NEBIUS_BASE_URL;
   const nebiusFastModel =
-    firstNonBlank(config.nebiusFastModel, process.env['NEBIUS_MODEL_FAST'], process.env['NEBIUS_MODEL']) ??
+    pickConfigString(config, 'nebiusFastModel', ['NEBIUS_MODEL_FAST', 'NEBIUS_MODEL']) ||
     DEFAULT_NEBIUS_FAST_MODEL;
   const nebiusReasoningModel =
-    firstNonBlank(config.nebiusReasoningModel, process.env['NEBIUS_MODEL_REASONING']) ??
+    pickConfigString(config, 'nebiusReasoningModel', ['NEBIUS_MODEL_REASONING']) ||
     DEFAULT_NEBIUS_REASONING_MODEL;
-  const tavilyApiKey = config.tavilyApiKey ?? process.env['TAVILY_API_KEY'];
-  const tavilyEndpointUrl =
-    firstNonBlank(config.tavilyEndpointUrl, process.env['TAVILY_ENDPOINT_URL']) ?? DEFAULT_TAVILY_URL;
 
-  // Single shared ledger per server instance enforces fail-closed limits across concurrent requests and retries.
-  const budgetLedger = new ServerBudgetLedger(
-    resolveBudgetConfig({
+  const nebiusAiCloudApiKey = hasOwn(config, 'nebiusAiCloudApiKey')
+    ? config.nebiusAiCloudApiKey
+    : process.env['NEBIUS_AI_CLOUD_API_KEY'];
+  const nebiusAiCloudBaseUrl =
+    pickConfigString(config, 'nebiusAiCloudBaseUrl', ['NEBIUS_AI_CLOUD_BASE_URL']) ||
+    DEFAULT_NEBIUS_AI_CLOUD_BASE_URL;
+  const aiCloudOriginsRaw = hasOwn(config, 'nebiusAiCloudAllowedOrigins')
+    ? Array.isArray(config.nebiusAiCloudAllowedOrigins)
+      ? config.nebiusAiCloudAllowedOrigins.join(',')
+      : config.nebiusAiCloudAllowedOrigins
+    : process.env['NEBIUS_AI_CLOUD_ALLOWED_ORIGINS'];
+  const aiCloudOriginsParsed = parseAiCloudAllowedOrigins(aiCloudOriginsRaw);
+  const nebiusAiCloudFastModel =
+    pickConfigString(config, 'nebiusAiCloudFastModel', [
+      'NEBIUS_AI_CLOUD_MODEL_FAST',
+      'NEBIUS_AI_CLOUD_MODEL',
+    ]) || DEFAULT_NEBIUS_FAST_MODEL;
+  const nebiusAiCloudReasoningModel =
+    pickConfigString(config, 'nebiusAiCloudReasoningModel', ['NEBIUS_AI_CLOUD_MODEL_REASONING']) ||
+    DEFAULT_NEBIUS_REASONING_MODEL;
+
+  const tavilyApiKey = hasOwn(config, 'tavilyApiKey') ? config.tavilyApiKey : process.env['TAVILY_API_KEY'];
+  const tavilyEndpointUrl =
+    pickConfigString(config, 'tavilyEndpointUrl', ['TAVILY_ENDPOINT_URL']) || DEFAULT_TAVILY_URL;
+
+  const usdHardCap = hasOwn(config, 'usdHardCap') ? config.usdHardCap : process.env['USD_HARD_CAP'];
+  const modelRatesJson = hasOwn(config, 'modelRatesJson')
+    ? config.modelRatesJson
+    : process.env['PROVIDER_MODEL_RATES_JSON'];
+  const tavilyUsdPerRequest = hasOwn(config, 'tavilyUsdPerRequest')
+    ? config.tavilyUsdPerRequest
+    : process.env['TAVILY_USD_PER_REQUEST'];
+  const ledgerPath = hasOwn(config, 'ledgerPath')
+    ? (config.ledgerPath === undefined ? DEFAULT_LEDGER_PATH : config.ledgerPath)
+    : (process.env['BUDGET_LEDGER_PATH'] !== undefined
+        ? process.env['BUDGET_LEDGER_PATH']
+        : DEFAULT_LEDGER_PATH);
+
+  // Single durable ledger enforces fail-closed request, token, and USD $1.00 caps across models, adapters, retries, restarts, and concurrent calls.
+  const budgetLedger = new DurableBudgetLedger({
+    ledgerPath,
+    budgetConfig: resolveBudgetConfig({
       nebiusMaxRequests: pickBudgetInput(config.budget, 'nebiusMaxRequests', 'NEBIUS_MAX_REQUESTS'),
       nebiusMaxTokensBudget: pickBudgetInput(
         config.budget,
@@ -755,7 +915,32 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
       ),
       tavilyMaxRequests: pickBudgetInput(config.budget, 'tavilyMaxRequests', 'TAVILY_MAX_REQUESTS'),
     }),
+    usdHardCap,
+    modelRatesJson,
+    tavilyUsdPerRequest,
+    lockTimeoutMs: config.lockTimeoutMs,
+  });
+
+  const tokenFactoryEndpointCheck = normalizeAndValidateChatEndpoint(
+    nebiusBaseUrl,
+    isAllowedTokenFactoryEndpoint,
   );
+  const aiCloudEndpointCheck = normalizeAndValidateChatEndpoint(
+    nebiusAiCloudBaseUrl,
+    (endpointUrl) =>
+      aiCloudOriginsParsed.valid && isAllowedNebiusAiCloudEndpoint(endpointUrl, aiCloudOriginsParsed.origins),
+  );
+  const tokenFactoryBaseUrlLabel = safeAdapterEndpointLabel(nebiusBaseUrl, 'token_factory');
+  const aiCloudBaseUrlLabel = nebiusAiCloudBaseUrl
+    ? safeAdapterEndpointLabel(nebiusAiCloudBaseUrl, 'ai_cloud', aiCloudOriginsParsed.origins)
+    : UNCONFIGURED_AI_CLOUD_LABEL;
+  const tavilyEndpointLabel = safeAdapterEndpointLabel(tavilyEndpointUrl, 'tavily');
+  const tfFastSanitized = sanitizeConfiguredModelId(nebiusFastModel);
+  const tfReasonSanitized = sanitizeConfiguredModelId(nebiusReasoningModel);
+  const acFastSanitized = sanitizeConfiguredModelId(nebiusAiCloudFastModel);
+  const acReasonSanitized = sanitizeConfiguredModelId(nebiusAiCloudReasoningModel);
+  const tokenFactoryEndpointAllowed = tokenFactoryEndpointCheck.ok;
+  const aiCloudEndpointAllowed = Boolean(nebiusAiCloudBaseUrl) && aiCloudEndpointCheck.ok;
 
   return createServer(async (req, res) => {
     const originCheck = checkLoopbackOrigin(req.headers['origin']);
@@ -803,11 +988,42 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
             ok: true,
             service: 'addendum-trace-server',
             nebiusConfigured: Boolean(nebiusApiKey && nebiusApiKey.trim().length > 0),
+            nebiusAiCloudConfigured: Boolean(nebiusAiCloudApiKey && nebiusAiCloudApiKey.trim().length > 0),
             tavilyConfigured: Boolean(tavilyApiKey && tavilyApiKey.trim().length > 0),
-            nebiusBaseUrl: safeEndpointLabel(nebiusBaseUrl),
-            tavilyEndpointUrl: safeEndpointLabel(tavilyEndpointUrl),
-            configuredModelFast: nebiusFastModel,
-            configuredModelReasoning: nebiusReasoningModel,
+            nebiusBaseUrl: tokenFactoryBaseUrlLabel,
+            nebiusAiCloudBaseUrl: aiCloudBaseUrlLabel,
+            tavilyEndpointUrl: tavilyEndpointLabel,
+            configuredModelFast: tfFastSanitized.label,
+            configuredModelReasoning: tfReasonSanitized.label,
+            adapters: {
+              token_factory: {
+                keyConfigured: Boolean(nebiusApiKey && nebiusApiKey.trim().length > 0),
+                baseUrl: tokenFactoryBaseUrlLabel,
+                endpointAllowed: tokenFactoryEndpointAllowed,
+                fastModel: tfFastSanitized.label,
+                reasoningModel: tfReasonSanitized.label,
+                modelConfigValid: tfFastSanitized.valid && tfReasonSanitized.valid,
+              },
+              ai_cloud: {
+                keyConfigured: Boolean(nebiusAiCloudApiKey && nebiusAiCloudApiKey.trim().length > 0),
+                baseUrl: aiCloudBaseUrlLabel,
+                endpointConfigured: Boolean(nebiusAiCloudBaseUrl),
+                endpointAllowed: aiCloudEndpointAllowed,
+                allowedOriginsConfigured: aiCloudOriginsParsed.origins.length,
+                allowedOriginsValid: aiCloudOriginsParsed.valid,
+                allowedOriginsErrors: aiCloudOriginsParsed.errors,
+                fastModel: acFastSanitized.label,
+                reasoningModel: acReasonSanitized.label,
+                modelConfigValid: acFastSanitized.valid && acReasonSanitized.valid,
+              },
+            },
+            modelCatalog: SELECTABLE_MODEL_OPTIONS.map((item) => ({
+              id: item.id,
+              label: item.label,
+              modelId: item.modelId,
+              availability: item.availability,
+              isCandidate: item.isCandidate,
+            })),
             budget: budgetLedger.snapshot(),
           },
           allowOrigin,
@@ -906,17 +1122,23 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
         }
         const boqLineIds = parsedBoq.lines.map((line) => line.lineId);
 
+        const selectedProvider = payload.nebiusProvider ?? 'token_factory';
         const integration: IntegrationReport = {
           engineMode: 'server-deterministic',
+          nebiusProvider: selectedProvider,
+          selectedModel: payload.selectedModel ?? null,
           nebius: {
             requested: payload.useNebius === true,
             status: 'not_requested',
-            fastModel: nebiusFastModel,
-            reasoningModel: nebiusReasoningModel,
+            providerAdapter: selectedProvider,
+            selectedModel: payload.selectedModel ?? null,
+            fastModel: selectedProvider === 'ai_cloud' ? nebiusAiCloudFastModel : nebiusFastModel,
+            reasoningModel:
+              selectedProvider === 'ai_cloud' ? nebiusAiCloudReasoningModel : nebiusReasoningModel,
             findingsAccepted: 0,
             findingsQuarantined: 0,
             retriesUsed: 0,
-            message: 'Nebius Token Factory call was not requested.',
+            message: `${selectedProvider === 'ai_cloud' ? 'Nebius AI Cloud' : 'Nebius Token Factory'} call was not requested.`,
           },
           tavily: {
             requested: payload.lookupStandards === true,
@@ -931,37 +1153,60 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
         let serverAiFindings: TraceRequest['externalAiFindings'] = [];
         let externalStandards = payload.externalStandards ?? [];
         const traceAttempts: ProviderTraceEntry[] = [];
+        let nebiusRan = false;
+        let tavilyRan = false;
 
         if (payload.useNebius === true) {
-          const nebiusRes = await analyzeWithNebiusTokenFactory(
-            payload.baseline,
-            payload.addenda,
-            boqLineIds,
-            {
-              apiKey: nebiusApiKey,
-              baseUrl: nebiusBaseUrl,
-              fastModel: nebiusFastModel,
-              reasoningModel: nebiusReasoningModel,
-              ledger: budgetLedger,
-              fetchImpl: config.fetchImpl,
-            },
-          );
+          const adapterRes =
+            selectedProvider === 'ai_cloud'
+              ? await analyzeWithNebiusAiCloud(
+                  payload.baseline,
+                  payload.addenda,
+                  boqLineIds,
+                  {
+                    apiKey: nebiusAiCloudApiKey,
+                    baseUrl: nebiusAiCloudBaseUrl,
+                    allowedOrigins: aiCloudOriginsRaw,
+                    fastModel: nebiusAiCloudFastModel,
+                    reasoningModel: nebiusAiCloudReasoningModel,
+                    selectedModel: payload.selectedModel,
+                    durableLedger: budgetLedger,
+                    fetchImpl: config.fetchImpl,
+                  },
+                )
+              : await analyzeWithNebiusTokenFactory(
+                  payload.baseline,
+                  payload.addenda,
+                  boqLineIds,
+                  {
+                    apiKey: nebiusApiKey,
+                    baseUrl: nebiusBaseUrl,
+                    fastModel: nebiusFastModel,
+                    reasoningModel: nebiusReasoningModel,
+                    selectedModel: payload.selectedModel,
+                    durableLedger: budgetLedger,
+                    fetchImpl: config.fetchImpl,
+                  },
+                );
           integration.nebius = {
             requested: true,
-            status: nebiusRes.status,
-            fastModel: nebiusRes.fastModel,
-            reasoningModel: nebiusRes.reasoningModel,
-            findingsAccepted: nebiusRes.findingsAccepted,
-            findingsQuarantined: nebiusRes.findingsQuarantined,
-            retriesUsed: nebiusRes.retriesUsed,
-            message: nebiusRes.message,
+            status: adapterRes.status,
+            providerAdapter: adapterRes.providerAdapter,
+            selectedModel: adapterRes.selectedModel,
+            fastModel: adapterRes.fastModel,
+            reasoningModel: adapterRes.reasoningModel,
+            findingsAccepted: adapterRes.findingsAccepted,
+            findingsQuarantined: adapterRes.findingsQuarantined,
+            retriesUsed: adapterRes.retriesUsed,
+            message: adapterRes.message,
           };
-          traceAttempts.push(...nebiusRes.trace);
-          if (nebiusRes.findings.length > 0) {
-            serverAiFindings = nebiusRes.findings;
+          integration.selectedModel = adapterRes.selectedModel;
+          traceAttempts.push(...adapterRes.trace);
+          if (adapterRes.findings.length > 0) {
+            serverAiFindings = adapterRes.findings;
           }
-          if (nebiusRes.status === 'ok' || nebiusRes.status === 'partial_review') {
-            integration.engineMode = 'server-nebius-tavily';
+          if (adapterRes.status === 'ok' || adapterRes.status === 'partial_review') {
+            nebiusRan = true;
           }
         }
 
@@ -971,7 +1216,7 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
             {
               apiKey: tavilyApiKey,
               endpointUrl: tavilyEndpointUrl,
-              ledger: budgetLedger,
+              durableLedger: budgetLedger,
               fetchImpl: config.fetchImpl,
             },
           );
@@ -988,8 +1233,19 @@ export function createAddendumTraceServer(config: ServerConfig = {}): Server {
             externalStandards = tavilyRes.evidence;
           }
           if (tavilyRes.standardsRetrieved > 0) {
-            integration.engineMode = 'server-nebius-tavily';
+            tavilyRan = true;
           }
+        }
+
+        if (nebiusRan && tavilyRan) {
+          integration.engineMode = 'server-nebius-tavily';
+        } else if (nebiusRan) {
+          integration.engineMode =
+            selectedProvider === 'ai_cloud'
+              ? 'server-nebius-ai-cloud'
+              : 'server-nebius-token-factory';
+        } else if (tavilyRan) {
+          integration.engineMode = 'server-tavily';
         }
 
         integration.providerTrace = summarizeTraceAttempts(
@@ -1027,13 +1283,25 @@ const isDirectEntry =
   typeof process.argv[1] === 'string' && import.meta.url === pathToFileURL(process.argv[1]).href;
 
 if (isDirectEntry) {
-  const parsedPort = Number(process.env['PORT'] ?? '8787');
-  const port = Number.isInteger(parsedPort) && parsedPort >= 0 && parsedPort <= 65535 ? parsedPort : 8787;
-  const host = process.env['HOST'] ?? '127.0.0.1';
+  loadLocalEnvFile();
+  const portCheck = resolveServerPort(process.env['PORT']);
+  if (!portCheck.ok) {
+    process.stderr.write(`AddendumTrace server failed closed: ${portCheck.error}\n`);
+    process.exit(1);
+  }
+  const rawHost = process.env['HOST'] === undefined ? '127.0.0.1' : process.env['HOST'];
+  if (!isAllowedLoopbackHost(rawHost)) {
+    process.stderr.write(
+      'AddendumTrace server failed closed: HOST must be a loopback address (127.0.0.1, localhost, or ::1).\n',
+    );
+    process.exit(1);
+  }
+  const host = normalizeLoopbackBindHost(rawHost);
+  const displayHost = host === '::1' ? '[::1]' : host;
   const server = createAddendumTraceServer();
-  server.listen(port, host, () => {
+  server.listen(portCheck.port, host, () => {
     process.stdout.write(
-      `AddendumTrace server listening at http://${host}:${port} (POST /tenders/trace, GET /health)\n`,
+      `AddendumTrace server listening at http://${displayHost}:${portCheck.port} (POST /tenders/trace, GET /health)\n`,
     );
   });
   process.on('SIGINT', () => {

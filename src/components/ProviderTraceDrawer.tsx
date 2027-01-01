@@ -1,23 +1,30 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildOfflineProviderPreview,
+  computeWorstCaseLlmCostNanoUsd,
   DEFAULT_NEBIUS_BASE_URL,
   DEFAULT_NEBIUS_FAST_MODEL,
   DEFAULT_NEBIUS_REASONING_MODEL,
   DEFAULT_NEBIUS_MAX_OUTPUT_TOKENS,
   DEFAULT_TAVILY_URL,
+  formatNanoUsd,
   HARD_CEILING_NEBIUS_MAX_OUTPUT_TOKENS,
   HARD_CEILING_NEBIUS_MAX_REQUESTS,
   HARD_CEILING_NEBIUS_MAX_TOKENS_BUDGET,
   HARD_CEILING_TAVILY_MAX_REQUESTS,
+  makeModelRateKey,
   MAX_STANDARDS_PER_REQUEST,
-  safeEndpointLabel,
+  parseModelRatesConfig,
+  parseUsdDecimalToNanoUsd,
+  PROVIDER_ADAPTER_META,
+  safeAdapterEndpointLabel,
+  UNCONFIGURED_AI_CLOUD_LABEL,
   type BudgetSnapshot,
   type ProviderAttemptOutcome,
   type ProviderTraceEntry,
   type ProviderTraceSnapshot,
 } from '../engine/providerTrace.ts';
-import type { TenderDocumentInput } from '../engine/types.ts';
+import type { NebiusProviderAdapter, TenderDocumentInput } from '../engine/types.ts';
 
 type DrawerTab = 'overview' | 'nebius' | 'tavily' | 'ledger';
 
@@ -34,10 +41,13 @@ export interface ProviderTraceDrawerProps {
   boqLineIds: string[];
   standards: Array<{ code: string; clauseIds: string[] }>;
   useNebius: boolean;
+  nebiusProvider?: NebiusProviderAdapter;
   lookupStandards: boolean;
   serverHealthBudget: BudgetSnapshot | null;
   serverHealthModels: {
     baseUrl: string;
+    endpointConfigured?: boolean;
+    endpointAllowed?: boolean;
     tavilyEndpointUrl?: string;
     fastModel: string;
     reasoningModel: string;
@@ -61,7 +71,7 @@ function outcomeTone(outcome: ProviderAttemptOutcome): string {
   return 'sev-critical';
 }
 
-function outcomeLabel(outcome: ProviderAttemptOutcome): string {
+function outcomeLabel(outcome: ProviderAttemptOutcome, budgetReasonCode?: string | null): string {
   switch (outcome) {
     case 'ok':
       return 'OK (validated)';
@@ -82,11 +92,19 @@ function outcomeLabel(outcome: ProviderAttemptOutcome): string {
     case 'blocked_zero_cap':
       return 'Blocked (0 cap)';
     case 'blocked_invalid_budget':
+      if (budgetReasonCode === 'unknown_model_rate') return 'Blocked (no model rate)';
+      if (budgetReasonCode === 'unknown_tavily_rate') return 'Blocked (no Tavily rate)';
+      if (budgetReasonCode === 'ledger_corrupt') return 'Blocked (ledger corrupt)';
+      if (budgetReasonCode === 'ledger_unavailable') return 'Blocked (ledger unavailable)';
+      if (budgetReasonCode === 'invalid_api_key') return 'Blocked (bad key)';
+      if (budgetReasonCode === 'invalid_model_id') return 'Blocked (bad model ID)';
       return 'Blocked (bad budget)';
     case 'blocked_request_limit':
       return 'Blocked (req cap)';
     case 'blocked_token_budget':
       return 'Blocked (token cap)';
+    case 'blocked_usd_cap':
+      return 'Blocked (USD cap)';
     case 'blocked_invalid_endpoint':
       return 'Blocked (bad URL)';
     case 'blocked_per_request_cap':
@@ -111,6 +129,7 @@ function BudgetAttemptCard({ entry }: { entry: ProviderTraceEntry }) {
       <div className="trace-attempt-head">
         <div className="trace-attempt-badges">
           <span className="pill neutral mono">{entry.provider}</span>
+          {entry.adapter && <span className="pill neutral mono">{entry.adapter}</span>}
           <strong>{entry.operation}</strong>
           <span className="muted mono">#{entry.attemptNumber}</span>
           {entry.isRetry && <span className="pill chained">Retry</span>}
@@ -121,7 +140,9 @@ function BudgetAttemptCard({ entry }: { entry: ProviderTraceEntry }) {
           <span className={`pill ${entry.outboundAttempted ? 'status-overridden' : 'neutral'}`}>
             {entry.outboundAttempted ? 'Outbound: YES' : 'Outbound: NO (0 traffic)'}
           </span>
-          <span className={`pill ${outcomeTone(entry.outcome)}`}>{outcomeLabel(entry.outcome)}</span>
+          <span className={`pill ${outcomeTone(entry.outcome)}`}>
+            {outcomeLabel(entry.outcome, entry.budgetReasonCode)}
+          </span>
         </div>
       </div>
 
@@ -137,8 +158,30 @@ function BudgetAttemptCard({ entry }: { entry: ProviderTraceEntry }) {
         <span>
           At: <strong>{entry.requestedAt}</strong>
         </span>
+        {entry.budgetReasonCode && (
+          <span>
+            Reason: <strong>{entry.budgetReasonCode}</strong>
+          </span>
+        )}
         <span>Endpoint: {entry.endpoint}</span>
       </div>
+
+      {(entry.reservedNanoUsd !== undefined || entry.committedNanoUsd !== undefined) && (
+        <div className="trace-token-row mono">
+          <span>
+            USD reserved:{' '}
+            <strong>
+              {entry.reservedNanoUsd != null ? formatNanoUsd(entry.reservedNanoUsd) : 'n/a'}
+            </strong>
+          </span>
+          <span>
+            USD committed:{' '}
+            <strong>
+              {entry.committedNanoUsd != null ? formatNanoUsd(entry.committedNanoUsd) : 'n/a'}
+            </strong>
+          </span>
+        </div>
+      )}
 
       {entry.provider === 'nebius' && (
         <div className="trace-token-row mono">
@@ -148,6 +191,11 @@ function BudgetAttemptCard({ entry }: { entry: ProviderTraceEntry }) {
               {entry.estimatedInputTokens === null ? 'n/a' : formatInt(entry.estimatedInputTokens)}
             </strong>
           </span>
+          {entry.worstCaseInputTokens != null && (
+            <span>
+              Worst-case input: <strong>{formatInt(entry.worstCaseInputTokens)}</strong>
+            </span>
+          )}
           <span>
             max_tokens:{' '}
             <strong>{entry.maxOutputTokens === null ? 'n/a' : formatInt(entry.maxOutputTokens)}</strong>
@@ -198,6 +246,7 @@ export function ProviderTraceDrawer({
   boqLineIds,
   standards,
   useNebius,
+  nebiusProvider = 'token_factory',
   lookupStandards,
   serverHealthBudget,
   serverHealthModels,
@@ -217,6 +266,7 @@ export function ProviderTraceDrawer({
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
 
+  const adapterMeta = PROVIDER_ADAPTER_META[nebiusProvider];
   const effectiveBudget: BudgetSnapshot | null =
     serverHealthBudget ??
     (liveTrace && !serverStale && liveTraceBudgetMatchesUrl ? liveTrace.budget : null);
@@ -225,21 +275,35 @@ export function ProviderTraceDrawer({
     if (!isOpen) {
       return null;
     }
-    const rawNebiusBase = serverHealthModels?.baseUrl?.trim() || DEFAULT_NEBIUS_BASE_URL;
-    const rawTavilyUrl = serverHealthModels?.tavilyEndpointUrl?.trim() || DEFAULT_TAVILY_URL;
+    const rawNebiusBase =
+      nebiusProvider === 'ai_cloud'
+        ? serverHealthModels?.endpointConfigured
+          ? serverHealthModels.baseUrl.trim()
+          : UNCONFIGURED_AI_CLOUD_LABEL
+        : safeAdapterEndpointLabel(
+            serverHealthModels?.baseUrl?.trim() || DEFAULT_NEBIUS_BASE_URL,
+            'token_factory',
+          );
+    const rawTavilyUrl = safeAdapterEndpointLabel(
+      serverHealthModels?.tavilyEndpointUrl?.trim() || DEFAULT_TAVILY_URL,
+      'tavily',
+    );
     return buildOfflineProviderPreview({
       baseline,
       addenda,
       boqLineIds,
       standards,
-      nebiusBaseUrl: safeEndpointLabel(rawNebiusBase),
+      nebiusProvider,
+      nebiusBaseUrl: rawNebiusBase,
+      aiCloudEndpointAllowed:
+        nebiusProvider === 'ai_cloud' ? serverHealthModels?.endpointAllowed : undefined,
       fastModel: serverHealthModels?.fastModel || DEFAULT_NEBIUS_FAST_MODEL,
       reasoningModel: serverHealthModels?.reasoningModel || DEFAULT_NEBIUS_REASONING_MODEL,
       maxOutputTokens:
         effectiveBudget?.configured.nebiusMaxOutputTokens ?? DEFAULT_NEBIUS_MAX_OUTPUT_TOKENS,
-      tavilyEndpointUrl: safeEndpointLabel(rawTavilyUrl),
+      tavilyEndpointUrl: rawTavilyUrl,
     });
-  }, [isOpen, baseline, addenda, boqLineIds, standards, serverHealthModels, effectiveBudget]);
+  }, [isOpen, baseline, addenda, boqLineIds, standards, nebiusProvider, serverHealthModels, effectiveBudget]);
 
   useEffect(() => {
     if (isOpen) {
@@ -364,20 +428,111 @@ export function ProviderTraceDrawer({
   const nebEffectivelyZero = nebCapReq === 0 || nebCapTok === 0;
   const allEffectivelyZero = nebEffectivelyZero && tavCapReq === 0;
 
-  const nebiusFitsAttempt1 =
-    budgetKnown &&
-    effectiveBudget.valid &&
-    nebRemainingReq >= 1 &&
-    nebRemainingTok >= preview.nebius.attempt1Estimate.totalReservedTokens;
-  const nebiusFitsWithRetry =
-    budgetKnown &&
-    effectiveBudget.valid &&
-    nebRemainingReq >= 2 &&
-    nebRemainingTok >= preview.nebius.worstCaseTwoAttemptTokens;
-  const tavilyFitsAll =
-    budgetKnown &&
-    effectiveBudget.valid &&
-    tavRemainingReq >= preview.tavily.plannedCount;
+  const usdBudget = effectiveBudget?.usd ?? null;
+  const usdHealthy = Boolean(usdBudget && usdBudget.valid && usdBudget.ledgerState === 'ok');
+  const usdCapNano = (() => {
+    try {
+      return usdBudget ? BigInt(usdBudget.hardCapNanoUsd) : 0n;
+    } catch {
+      return 0n;
+    }
+  })();
+  const usdUsedNano = (() => {
+    try {
+      return usdBudget ? BigInt(usdBudget.spentNanoUsd) + BigInt(usdBudget.reservedNanoUsd) : 0n;
+    } catch {
+      return 0n;
+    }
+  })();
+  const usdRemainingNano = (() => {
+    try {
+      return usdBudget ? BigInt(usdBudget.remainingNanoUsd) : 0n;
+    } catch {
+      return 0n;
+    }
+  })();
+  const usdWidthPct =
+    usdCapNano > 0n && usdUsedNano > 0n
+      ? `${Math.min(100, Number((usdUsedNano * 100n) / usdCapNano))}%`
+      : '0%';
+
+  const parsedRatesMap = (() => {
+    if (!usdBudget || usdBudget.configuredModelRates.length === 0) {
+      return new Map();
+    }
+    const obj: Record<string, { inputUsdPer1M: string; outputUsdPer1M: string }> = {};
+    for (const r of usdBudget.configuredModelRates) {
+      obj[makeModelRateKey(r.adapter, r.model)] = {
+        inputUsdPer1M: r.inputUsdPer1M.replace(/^\$/, ''),
+        outputUsdPer1M: r.outputUsdPer1M.replace(/^\$/, ''),
+      };
+    }
+    return parseModelRatesConfig(obj).entries;
+  })();
+  const activeModelRate = parsedRatesMap.get(makeModelRateKey(nebiusProvider, preview.nebius.model)) ?? null;
+  const nebiusAttempt1Nano = activeModelRate
+    ? computeWorstCaseLlmCostNanoUsd(preview.nebius.attempt1Estimate, activeModelRate)
+    : null;
+  const nebiusAttempt2Nano = activeModelRate
+    ? computeWorstCaseLlmCostNanoUsd(preview.nebius.attempt2RetryEstimate, activeModelRate)
+    : null;
+  const tavilyPerReqNano = (() => {
+    if (!usdBudget?.tavilyUsdPerRequest) {
+      return null;
+    }
+    const checked = parseUsdDecimalToNanoUsd(
+      usdBudget.tavilyUsdPerRequest.replace(/^\$/, ''),
+      'TAVILY_USD_PER_REQUEST',
+    );
+    return checked.ok ? checked.nanoUsd : null;
+  })();
+  const tavilyPlannedTotalNano =
+    tavilyPerReqNano !== null ? tavilyPerReqNano * BigInt(preview.tavily.plannedCount) : null;
+
+  const aiCloudUnconfigured =
+    nebiusProvider === 'ai_cloud' && preview.nebius.endpoint === UNCONFIGURED_AI_CLOUD_LABEL;
+
+  const nebiusAttempt1Fit = (() => {
+    if (!budgetKnown) return { ok: false, label: 'Cap 0 default' };
+    if (!effectiveBudget.valid) return { ok: false, label: usdBudget && usdBudget.ledgerState !== 'ok' ? `Ledger ${usdBudget.ledgerState}` : 'Invalid budget' };
+    if (nebEffectivelyZero) return { ok: false, label: 'Cap 0' };
+    if (aiCloudUnconfigured) return { ok: false, label: 'Endpoint unset' };
+    if (!usdHealthy) return { ok: false, label: usdBudget ? `Ledger ${usdBudget.ledgerState}` : 'USD cap unavailable' };
+    if (activeModelRate === null || nebiusAttempt1Nano === null) return { ok: false, label: 'Unknown model rate' };
+    if (nebRemainingReq < 1) return { ok: false, label: 'Req cap reached' };
+    if (nebRemainingTok < preview.nebius.attempt1Estimate.totalReservedTokens) return { ok: false, label: 'Token cap exceeded' };
+    if (usdRemainingNano < nebiusAttempt1Nano) return { ok: false, label: 'Exceeds USD cap' };
+    return { ok: true, label: 'Fits cap' };
+  })();
+
+  const nebiusRetryFit = (() => {
+    if (!budgetKnown) return { ok: false, label: 'Cap 0 default' };
+    if (!effectiveBudget.valid) return { ok: false, label: usdBudget && usdBudget.ledgerState !== 'ok' ? `Ledger ${usdBudget.ledgerState}` : 'Invalid budget' };
+    if (nebEffectivelyZero) return { ok: false, label: 'Cap 0' };
+    if (aiCloudUnconfigured) return { ok: false, label: 'Endpoint unset' };
+    if (!usdHealthy) return { ok: false, label: usdBudget ? `Ledger ${usdBudget.ledgerState}` : 'USD cap unavailable' };
+    if (activeModelRate === null || nebiusAttempt1Nano === null || nebiusAttempt2Nano === null) return { ok: false, label: 'Unknown model rate' };
+    if (nebRemainingReq < 2) return { ok: false, label: 'Retry gated (req cap)' };
+    if (nebRemainingTok < preview.nebius.worstCaseTwoAttemptTokens) return { ok: false, label: 'Retry gated (tokens)' };
+    if (usdRemainingNano < nebiusAttempt1Nano + nebiusAttempt2Nano) return { ok: false, label: 'Exceeds USD cap' };
+    return { ok: true, label: 'Fits cap' };
+  })();
+
+  const tavilyFit = (() => {
+    if (preview.tavily.plannedCount === 0) return { ok: true, neutral: true, label: 'No queries' };
+    if (!budgetKnown) return { ok: false, neutral: false, label: 'Cap 0 default' };
+    if (!effectiveBudget.valid) return { ok: false, neutral: false, label: usdBudget && usdBudget.ledgerState !== 'ok' ? `Ledger ${usdBudget.ledgerState}` : 'Invalid budget' };
+    if (tavCapReq === 0) return { ok: false, neutral: false, label: 'Cap 0' };
+    if (!usdHealthy) return { ok: false, neutral: false, label: usdBudget ? `Ledger ${usdBudget.ledgerState}` : 'USD cap unavailable' };
+    if (tavilyPerReqNano === null || tavilyPlannedTotalNano === null) return { ok: false, neutral: false, label: 'Unknown Tavily rate' };
+    if (tavRemainingReq < preview.tavily.plannedCount) return { ok: false, neutral: false, label: 'Partial/req cap' };
+    if (usdRemainingNano < tavilyPlannedTotalNano) return { ok: false, neutral: false, label: 'Exceeds USD cap' };
+    return { ok: true, neutral: false, label: 'Fits cap' };
+  })();
+
+  const hasAnyConfiguredRate = Boolean(
+    usdBudget && (usdBudget.configuredModelRates.length > 0 || usdBudget.tavilyUsdPerRequest !== null),
+  );
 
   const liveOutbound = liveTrace?.totals.outboundAttempts ?? 0;
   const liveBlocked = liveTrace?.totals.blockedAttempts ?? 0;
@@ -403,7 +558,7 @@ export function ProviderTraceDrawer({
         <div className="trace-drawer-header">
           <div className="trace-drawer-title-group">
             <h2 id="trace-drawer-title" className="trace-drawer-title">
-              Live Provider Trace & Budget
+              {liveTrace ? 'Provider Trace & Budget' : 'Offline Request Preview & Budget'}
             </h2>
             <p id="trace-drawer-desc" className="trace-drawer-sub">
               {referenceCode} | {caseTitle}
@@ -425,7 +580,7 @@ export function ProviderTraceDrawer({
             <div className="trace-banner trace-banner-preview" role="status">
               <span className="pill neutral">Offline preview</span>
               <span>
-                No live server trace has run for this case. JSON payloads below are built locally from your exact current inputs with zero network traffic and zero browser API keys.
+                These are request previews, not provider responses. They use your current inputs locally. No live search or inference ran, and no credits were spent on this preview.
               </span>
             </div>
           )}
@@ -500,22 +655,24 @@ export function ProviderTraceDrawer({
                     className={`pill ${
                       !budgetKnown
                         ? 'neutral'
-                        : !effectiveBudget.valid
+                        : !effectiveBudget.valid || (usdBudget && usdBudget.ledgerState !== 'ok')
                           ? 'sev-critical'
-                          : allEffectivelyZero || nebEffectivelyZero
+                          : allEffectivelyZero || nebEffectivelyZero || !hasAnyConfiguredRate
                             ? 'status-needs_review'
                             : 'status-accepted'
                     }`}
                   >
                     {!budgetKnown
                       ? 'Default 0 (unchecked)'
-                      : !effectiveBudget.valid
+                      : !effectiveBudget.valid || (usdBudget && usdBudget.ledgerState !== 'ok')
                         ? 'Invalid config (fail closed)'
                         : allEffectivelyZero
                           ? 'Fail-closed cap: 0'
-                          : nebEffectivelyZero
-                            ? 'Partial caps (Nebius 0)'
-                            : 'Finite caps configured'}
+                          : !hasAnyConfiguredRate
+                            ? 'No rates configured (disabled)'
+                            : nebEffectivelyZero
+                              ? 'Partial caps (Nebius 0)'
+                              : 'Finite caps configured'}
                   </span>
                 </div>
 
@@ -633,7 +790,49 @@ export function ProviderTraceDrawer({
                       Remaining: <strong>{tavRemainingReq}</strong> | Hard ceiling: {HARD_CEILING_TAVILY_MAX_REQUESTS}
                     </div>
                   </div>
+
+                  <div className="trace-meter-box">
+                    <div className="trace-meter-top">
+                      <span className="mini-kpi-label">Shared USD Hard Cap</span>
+                      <span className="mono">
+                        {usdBudget
+                          ? `${formatNanoUsd(usdUsedNano)} / ${usdBudget.hardCapUsd}`
+                          : '$0.00 / $1.00'}
+                      </span>
+                    </div>
+                    <div className="trace-meter-track" aria-hidden="true">
+                      <div
+                        className="trace-meter-fill"
+                        style={{ width: usdWidthPct }}
+                      />
+                    </div>
+                    <div className="trace-meter-sub">
+                      {usdBudget ? (
+                        <>
+                          State: <strong className="mono">{usdBudget.ledgerState}</strong> | Remaining:{' '}
+                          <strong>{usdBudget.remainingUsd}</strong> | Active res.:{' '}
+                          <strong>{usdBudget.activeReservationCount}</strong>
+                          <br />
+                          Model rates: <strong>{usdBudget.configuredModelRates.length}</strong> | Tavily rate:{' '}
+                          <strong>{usdBudget.tavilyUsdPerRequest ?? 'Unset (disabled)'}</strong>
+                        </>
+                      ) : (
+                        <>Hard ceiling: <strong>$1.00</strong> shared across adapters, retries, and restarts (unknown rates disabled).</>
+                      )}
+                    </div>
+                  </div>
                 </div>
+
+                {usdBudget && usdBudget.errors.length > 0 && (
+                  <div className="trace-error-box" role="alert">
+                    <strong>Durable USD ledger issues:</strong>
+                    <ul>
+                      {usdBudget.errors.map((err) => (
+                        <li key={err}>{err}</li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
               </section>
 
               <section className="trace-card">
@@ -649,6 +848,7 @@ export function ProviderTraceDrawer({
                         <th>Operation</th>
                         <th className="num">Planned</th>
                         <th className="num">Est. Tokens</th>
+                        <th className="num">Worst-Case USD</th>
                         <th>Opt-in State</th>
                         <th>Last-known Fit</th>
                       </tr>
@@ -656,41 +856,41 @@ export function ProviderTraceDrawer({
                     <tbody>
                       <tr>
                         <td>
-                          <strong>Nebius attempt 1</strong>
+                          <strong>{adapterMeta.label} attempt 1</strong>
                           <div className="muted mono" style={{ fontSize: '11px' }}>
                             {preview.nebius.tier} | {preview.nebius.model}
                           </div>
                         </td>
                         <td className="num">1 req</td>
                         <td className="num">{formatInt(preview.nebius.attempt1Estimate.totalReservedTokens)}</td>
+                        <td className="num mono">
+                          {nebiusAttempt1Nano !== null ? formatNanoUsd(nebiusAttempt1Nano) : 'Rate unset'}
+                        </td>
                         <td>{useNebius ? 'Checked' : 'Off'}</td>
                         <td>
-                          <span className={`pill ${nebiusFitsAttempt1 ? 'status-accepted' : 'status-needs_review'}`}>
-                            {!budgetKnown
-                              ? 'Cap 0 default'
-                              : nebiusFitsAttempt1
-                                ? 'Fits cap'
-                                : 'Would block'}
+                          <span className={`pill ${nebiusAttempt1Fit.ok ? 'status-accepted' : 'status-needs_review'}`}>
+                            {nebiusAttempt1Fit.label}
                           </span>
                         </td>
                       </tr>
                       <tr>
                         <td>
-                          <strong>Nebius worst case (1 retry)</strong>
+                          <strong>{adapterMeta.label} worst case (1 retry)</strong>
                           <div className="muted" style={{ fontSize: '11px' }}>
                             Retry runs only on invalid JSON or non-redirect error
                           </div>
                         </td>
                         <td className="num">2 reqs</td>
                         <td className="num">{formatInt(preview.nebius.worstCaseTwoAttemptTokens)}</td>
+                        <td className="num mono">
+                          {nebiusAttempt1Nano !== null && nebiusAttempt2Nano !== null
+                            ? formatNanoUsd(nebiusAttempt1Nano + nebiusAttempt2Nano)
+                            : 'Rate unset'}
+                        </td>
                         <td>{useNebius ? 'Checked' : 'Off'}</td>
                         <td>
-                          <span className={`pill ${nebiusFitsWithRetry ? 'status-accepted' : 'status-needs_review'}`}>
-                            {!budgetKnown
-                              ? 'Cap 0 default'
-                              : nebiusFitsWithRetry
-                                ? 'Fits cap'
-                                : 'Retry gated'}
+                          <span className={`pill ${nebiusRetryFit.ok ? 'status-accepted' : 'status-needs_review'}`}>
+                            {nebiusRetryFit.label}
                           </span>
                         </td>
                       </tr>
@@ -705,24 +905,25 @@ export function ProviderTraceDrawer({
                         </td>
                         <td className="num">{preview.tavily.plannedCount} req(s)</td>
                         <td className="num">n/a</td>
+                        <td className="num mono">
+                          {preview.tavily.plannedCount === 0
+                            ? '$0.00'
+                            : tavilyPlannedTotalNano !== null
+                              ? formatNanoUsd(tavilyPlannedTotalNano)
+                              : 'Rate unset'}
+                        </td>
                         <td>{lookupStandards ? 'Checked' : 'Off'}</td>
                         <td>
                           <span
                             className={`pill ${
-                              preview.tavily.plannedCount === 0
+                              tavilyFit.neutral
                                 ? 'neutral'
-                                : tavilyFitsAll
+                                : tavilyFit.ok
                                   ? 'status-accepted'
                                   : 'status-needs_review'
                             }`}
                           >
-                            {preview.tavily.plannedCount === 0
-                              ? 'No queries'
-                              : !budgetKnown
-                                ? 'Cap 0 default'
-                                : tavilyFitsAll
-                                  ? 'Fits cap'
-                                  : 'Partial/blocked'}
+                            {tavilyFit.label}
                           </span>
                         </td>
                       </tr>
@@ -783,7 +984,7 @@ export function ProviderTraceDrawer({
             <div id="trace-panel-nebius" role="tabpanel" aria-labelledby="trace-tab-nebius" className="trace-section-stack">
               <section className="trace-card">
                 <div className="trace-card-head">
-                  <h3>Nebius Token Factory Request Schema</h3>
+                  <h3>{adapterMeta.label} Request Schema</h3>
                   <span className="pill neutral">Offline preview (shared builder)</span>
                 </div>
 
@@ -791,7 +992,9 @@ export function ProviderTraceDrawer({
                   <div>
                     <div className="mini-kpi-label">Endpoint</div>
                     <div className="mono wrap-anywhere" style={{ fontSize: '12px' }}>
-                      POST {preview.nebius.endpoint}
+                      {preview.nebius.endpoint === UNCONFIGURED_AI_CLOUD_LABEL
+                        ? UNCONFIGURED_AI_CLOUD_LABEL
+                        : `POST ${preview.nebius.endpoint}`}
                     </div>
                   </div>
                   <div>
@@ -803,7 +1006,7 @@ export function ProviderTraceDrawer({
                   <div>
                     <div className="mini-kpi-label">Auth Header (server only)</div>
                     <div className="mono wrap-anywhere" style={{ fontSize: '12px' }}>
-                      Authorization: Bearer [NEBIUS_API_KEY in server env]
+                      Authorization: Bearer [{adapterMeta.envApiKeyName} in server env]
                     </div>
                   </div>
                 </div>
@@ -853,13 +1056,17 @@ export function ProviderTraceDrawer({
                 <pre
                   className="trace-json-pre trace-json-pre-tall"
                   tabIndex={0}
-                  aria-label="Exact Nebius Token Factory OpenAI-compatible JSON payload preview"
+                  aria-label={`Exact ${adapterMeta.label} OpenAI-compatible JSON payload preview`}
                 >
                   {JSON.stringify(displayedNebiusBody, null, 2)}
                 </pre>
 
                 <p className="muted" style={{ margin: '8px 0 0', fontSize: '11.5px' }}>
-                  Exact payload constructed by <span className="mono">buildNebiusChatRequestBody()</span> in <span className="mono">src/engine/providerTrace.ts</span>, reused verbatim by <span className="mono">server/nebiusClient.ts</span>. <span className="mono">redirect: &quot;error&quot;</span> is enforced on every call.
+                  Exact payload constructed by <span className="mono">buildNebiusChatRequestBody()</span> in <span className="mono">src/engine/providerTrace.ts</span>, reused verbatim by{' '}
+                  <span className="mono">
+                    {nebiusProvider === 'ai_cloud' ? 'server/nebiusAiCloudClient.ts' : 'server/nebiusClient.ts'}
+                  </span>{' '}
+                  via <span className="mono">server/openaiAdapterShared.ts</span>. <span className="mono">redirect: &quot;error&quot;</span> is enforced on every call.
                 </p>
               </section>
             </div>

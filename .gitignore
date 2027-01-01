@@ -4,4 +4,6 @@ dist/
 .DS_Store
 .env
 .env.*
+.addendum-trace-ledger.json
+.addendum-trace-ledger.json.*
 *.log

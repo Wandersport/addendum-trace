@@ -1,4 +1,11 @@
-import { formatBps, formatCents, formatMultiplierLabel, formatQtyMilli, isValidPositiveRatio } from './money.ts';
+import {
+  formatBps,
+  formatCents,
+  formatMarginLabel,
+  formatMultiplierLabel,
+  formatQtyMilli,
+  isValidPositiveRatio,
+} from './money.ts';
 import type { BoqLineAdjustment, CsvParseError, CurrencyCode, ReviewDecision, TraceResult } from './types.ts';
 
 const ALLOWED_SEVERITIES = new Set(['critical', 'high', 'medium', 'low']);
@@ -91,7 +98,7 @@ export function isAllowedLoopbackServerUrl(raw: string): boolean {
   try {
     const parsed = new URL(trimmed);
     return (
-      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      parsed.protocol === 'http:' &&
       (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') &&
       parsed.username === '' &&
       parsed.password === '' &&
@@ -386,6 +393,9 @@ export function renderBidRevisionBriefHtml(payload: BidRevisionBriefPayload): st
       const overflowNote = line.calculationOverflow
         ? '<div class="unit-flag">Calculation overflow (safe integer limit exceeded)</div>'
         : '';
+      const marginLabel = line.calculationOverflow
+        ? { text: 'Overflow', status: 'zero_value' as const, isLoss: true }
+        : formatMarginLabel(line.revisedMarginBps, line.revisedBidExTaxCents, line.revisedCostCents);
       return `<tr class="${line.affected ? 'affected' : ''}">
         <td class="mono">${escapeHtml(String(line.lineId ?? ''))}${lineBadge}</td>
         <td>${escapeHtml(String(line.description ?? ''))}${unitOrMultFlag}${feeFlag}${adjNoteBlock}${overflowNote}</td>
@@ -393,7 +403,7 @@ export function renderBidRevisionBriefHtml(payload: BidRevisionBriefPayload): st
         <td class="num">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatCents(line.baselineCostCents, c))}</td>
         <td class="num">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatCents(line.revisedCostCents, c))}</td>
         <td class="num ${!line.calculationOverflow && line.costDeltaCents > 0 ? 'neg' : !line.calculationOverflow && line.costDeltaCents < 0 ? 'pos' : ''}">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatCents(line.costDeltaCents, c, true))}</td>
-        <td class="num">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatBps(line.revisedMarginBps))}</td>
+        <td class="num${marginLabel.isLoss ? ' neg' : ''}">${escapeHtml(marginLabel.text)}</td>
         <td class="num">${line.calculationOverflow ? 'Overflow' : escapeHtml(formatCents(line.targetMarginBidExTaxCents, c))}</td>
         <td>${escapeHtml(line.needsReview ? 'Needs review' : line.affected ? 'Impacted' : 'Unchanged')}</td>
       </tr>`;

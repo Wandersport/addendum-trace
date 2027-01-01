@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import http from 'node:http';
 import type { Server } from 'node:http';
-import { describe, it } from 'node:test';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it, after } from 'node:test';
 import { getCaseById } from '../src/engine/cases.ts';
 import { parseBoqCsv } from '../src/engine/csv.ts';
 import type { TraceRequest, TraceResult } from '../src/engine/types.ts';
@@ -16,8 +19,8 @@ import {
   REDACTED_ENDPOINT_LABEL,
   resolveBudgetConfig,
   selectNebiusModelTier,
-  ServerBudgetLedger,
 } from '../src/engine/providerTrace.ts';
+import { DurableBudgetLedger } from './durableLedger.ts';
 import { createAddendumTraceServer, type ServerConfig } from './index.ts';
 import {
   analyzeWithNebiusTokenFactory,
@@ -26,20 +29,34 @@ import {
 } from './nebiusClient.ts';
 import { groundStandardsWithTavily } from './tavilyClient.ts';
 
-function makeEnabledLedger(overrides: {
+const unitLedgerTempDirs: string[] = [];
+after(() => {
+  for (const dir of unitLedgerTempDirs) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  unitLedgerTempDirs.length = 0;
+});
+
+function makeEnabledDurableLedger(overrides: {
   nebiusMaxRequests?: number;
   nebiusMaxTokensBudget?: number;
   nebiusMaxOutputTokens?: number;
   tavilyMaxRequests?: number;
-} = {}): ServerBudgetLedger {
-  return new ServerBudgetLedger(
-    resolveBudgetConfig({
+} = {}): DurableBudgetLedger {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addendum-trace-unit-'));
+  unitLedgerTempDirs.push(dir);
+  return new DurableBudgetLedger({
+    ledgerPath: path.join(dir, 'ledger.json'),
+    usdHardCap: '1.00',
+    modelRatesJson: SYNTHETIC_TEST_RATES_JSON,
+    tavilyUsdPerRequest: SYNTHETIC_TEST_TAVILY_RATE,
+    budgetConfig: resolveBudgetConfig({
       nebiusMaxRequests: overrides.nebiusMaxRequests ?? 4,
       nebiusMaxTokensBudget: overrides.nebiusMaxTokensBudget ?? 60_000,
       nebiusMaxOutputTokens: overrides.nebiusMaxOutputTokens ?? 1200,
       tavilyMaxRequests: overrides.tavilyMaxRequests ?? 10,
     }),
-  );
+  });
 }
 
 function buildFrontendPayload(caseId: string, useOfflineSampleFixtures = false): TraceRequest {
@@ -61,15 +78,55 @@ function buildFrontendPayload(caseId: string, useOfflineSampleFixtures = false):
   };
 }
 
+// Synthetic test-only pricing rates (NOT real provider prices) to test durable USD ledger mechanics offline.
+const SYNTHETIC_TEST_RATES_JSON = JSON.stringify({
+  [`token_factory:${DEFAULT_NEBIUS_FAST_MODEL}`]: { inputUsdPer1M: '0.50', outputUsdPer1M: '1.50' },
+  [`token_factory:${DEFAULT_NEBIUS_REASONING_MODEL}`]: { inputUsdPer1M: '1.00', outputUsdPer1M: '3.00' },
+});
+const SYNTHETIC_TEST_TAVILY_RATE = '0.01';
+
+function createTempLedgerPath(): { dir: string; ledgerPath: string; cleanup: () => void } {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'addendum-trace-test-'));
+  return {
+    dir,
+    ledgerPath: path.join(dir, 'ledger.json'),
+    cleanup: () => {
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
 async function startTestServer(config: ServerConfig = {}): Promise<{
   server: Server;
   baseUrl: string;
   port: number;
+  ledgerPath: string;
   close: () => Promise<void>;
 }> {
+  const temp = config.ledgerPath ? null : createTempLedgerPath();
+  const ledgerPath = config.ledgerPath ?? temp!.ledgerPath;
   const server = createAddendumTraceServer({
     nebiusApiKey: '',
+    nebiusBaseUrl: '',
+    nebiusFastModel: '',
+    nebiusReasoningModel: '',
+    nebiusAiCloudApiKey: '',
+    nebiusAiCloudBaseUrl: '',
+    nebiusAiCloudAllowedOrigins: '',
+    nebiusAiCloudFastModel: '',
+    nebiusAiCloudReasoningModel: '',
     tavilyApiKey: '',
+    tavilyEndpointUrl: '',
+    usdHardCap: undefined,
+    modelRatesJson: '',
+    tavilyUsdPerRequest: '',
+    budget: {
+      nebiusMaxRequests: undefined,
+      nebiusMaxTokensBudget: undefined,
+      nebiusMaxOutputTokens: undefined,
+      tavilyMaxRequests: undefined,
+    },
+    ledgerPath,
     ...config,
   });
   await new Promise<void>((resolve) => {
@@ -81,9 +138,14 @@ async function startTestServer(config: ServerConfig = {}): Promise<{
     server,
     port: addr.port,
     baseUrl: `http://127.0.0.1:${addr.port}`,
+    ledgerPath,
     close: () =>
       new Promise<void>((resolve, reject) => {
-        server.close((err) => (err ? reject(err) : resolve()));
+        server.close((err) => {
+          temp?.cleanup();
+          if (err) reject(err);
+          else resolve();
+        });
       }),
   };
 }
@@ -581,6 +643,8 @@ describe('HTTP server security, validation, and frontend compatibility', () => {
     const srv = await startTestServer({
       nebiusApiKey: 'test-nebius-key',
       tavilyApiKey: 'test-tavily-key',
+      modelRatesJson: SYNTHETIC_TEST_RATES_JSON,
+      tavilyUsdPerRequest: SYNTHETIC_TEST_TAVILY_RATE,
       budget: {
         nebiusMaxRequests: 4,
         nebiusMaxTokensBudget: 60_000,
@@ -626,7 +690,7 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
       [{ code: 'ISO 9001', clauseIds: ['C-2.1'] }],
       {
         apiKey: 'secret-tav-key',
-        ledger: makeEnabledLedger(),
+        durableLedger: makeEnabledDurableLedger(),
         fetchImpl: async () => new Response('', { status: 302, headers: { Location: 'https://evil.example' } }),
       },
     );
@@ -639,7 +703,7 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
       [{ code: 'ISO 9001', clauseIds: ['C-2.1'] }],
       {
         apiKey: 'secret-tav-key',
-        ledger: makeEnabledLedger(),
+        durableLedger: makeEnabledDurableLedger(),
         fetchImpl: async () =>
           new Response(
             JSON.stringify({
@@ -657,7 +721,7 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
       [{ code: 'ISO 9001', clauseIds: ['C-2.1'] }],
       {
         apiKey: 'secret-tav-key',
-        ledger: makeEnabledLedger(),
+        durableLedger: makeEnabledDurableLedger(),
         fetchImpl: async () => {
           throw new Error('upstream leaked secret-tav-key');
         },
@@ -668,7 +732,7 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
 
     const badEndpoint = await groundStandardsWithTavily(
       [{ code: 'ISO 9001', clauseIds: ['C-2.1'] }],
-      { apiKey: 'secret-tav-key', endpointUrl: 'http://remote.example/search', ledger: makeEnabledLedger() },
+      { apiKey: 'secret-tav-key', endpointUrl: 'http://remote.example/search', durableLedger: makeEnabledDurableLedger() },
     );
     assert.equal(badEndpoint.status, 'error');
   });
@@ -682,7 +746,7 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
       ['BOQ-101'],
       {
         apiKey: 'secret-neb-key',
-        ledger: makeEnabledLedger(),
+        durableLedger: makeEnabledDurableLedger(),
         fetchImpl: async (_url, init) => {
           calls += 1;
           assert.equal(init?.redirect, 'error');
@@ -724,7 +788,7 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
       ['BOQ-101'],
       {
         apiKey: 'secret-neb-key',
-        ledger: makeEnabledLedger(),
+        durableLedger: makeEnabledDurableLedger(),
         fetchImpl: async () => {
           redirectCalls += 1;
           return new Response('', { status: 302, headers: { Location: 'https://evil.example' } });
@@ -742,7 +806,7 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
       ['BOQ-101'],
       {
         apiKey: 'secret-neb-key',
-        ledger: makeEnabledLedger(),
+        durableLedger: makeEnabledDurableLedger(),
         fetchImpl: async () => {
           throw new Error('boom secret-neb-key');
         },
@@ -755,7 +819,7 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
       def.baseline,
       [def.addenda[0]!],
       ['BOQ-101'],
-      { apiKey: 'secret-neb-key', baseUrl: 'http://remote.example/v1', ledger: makeEnabledLedger() },
+      { apiKey: 'secret-neb-key', baseUrl: 'http://remote.example/v1', durableLedger: makeEnabledDurableLedger() },
     );
     assert.equal(badBase.status, 'error');
 
@@ -765,7 +829,7 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
       ['BOQ-101'],
       {
         apiKey: 'secret-neb-key',
-        ledger: makeEnabledLedger(),
+        durableLedger: makeEnabledDurableLedger(),
         fetchImpl: async () =>
           new Response(
             JSON.stringify({
@@ -800,10 +864,10 @@ describe('synthetic Tavily and Nebius adapter safety', () => {
     assert.equal(badOldQuoteRes.findingsQuarantined, 1);
   });
 
-  it('rejects loopback server URLs containing credentials, paths, query strings, or fragments', () => {
+  it('rejects loopback server URLs containing HTTPS, credentials, paths, query strings, or fragments', () => {
     assert.equal(isAllowedLoopbackServerUrl('http://127.0.0.1:8787'), true);
     assert.equal(isAllowedLoopbackServerUrl('http://localhost:8787/'), true);
-    assert.equal(isAllowedLoopbackServerUrl('https://127.0.0.1:8787'), true);
+    assert.equal(isAllowedLoopbackServerUrl('https://127.0.0.1:8787'), false);
     assert.equal(isAllowedLoopbackServerUrl('http://user:pass@127.0.0.1:8787'), false);
     assert.equal(isAllowedLoopbackServerUrl('http://127.0.0.1:8787/api'), false);
     assert.equal(isAllowedLoopbackServerUrl('http://127.0.0.1:8787?foo=1'), false);
@@ -931,6 +995,8 @@ describe('fail-closed budget caps, shared payload reuse, retries, and concurrenc
     const srv = await startTestServer({
       nebiusApiKey: 'test-neb-secret',
       tavilyApiKey: 'test-tav-secret',
+      modelRatesJson: SYNTHETIC_TEST_RATES_JSON,
+      tavilyUsdPerRequest: SYNTHETIC_TEST_TAVILY_RATE,
       budget: {
         nebiusMaxRequests: 2,
         nebiusMaxTokensBudget: 40_000,
@@ -1017,7 +1083,7 @@ describe('fail-closed budget caps, shared payload reuse, retries, and concurrenc
     let reqCapCalls = 0;
     const reqCapRes = await analyzeWithNebiusTokenFactory(def.baseline, [def.addenda[0]!], ['BOQ-101'], {
       apiKey: 'retry-cap-key',
-      ledger: makeEnabledLedger({ nebiusMaxRequests: 1, nebiusMaxTokensBudget: 40_000 }),
+      durableLedger: makeEnabledDurableLedger({ nebiusMaxRequests: 1, nebiusMaxTokensBudget: 40_000 }),
       fetchImpl: async () => {
         reqCapCalls += 1;
         return new Response(
@@ -1047,7 +1113,7 @@ describe('fail-closed budget caps, shared payload reuse, retries, and concurrenc
     let tokCapCalls = 0;
     const tokCapRes = await analyzeWithNebiusTokenFactory(def.baseline, [def.addenda[0]!], ['BOQ-101'], {
       apiKey: 'retry-tok-key',
-      ledger: makeEnabledLedger({
+      durableLedger: makeEnabledDurableLedger({
         nebiusMaxRequests: 4,
         nebiusMaxOutputTokens: 512,
         nebiusMaxTokensBudget: est1 + 10,
@@ -1073,6 +1139,7 @@ describe('fail-closed budget caps, shared payload reuse, retries, and concurrenc
 
     const srv = await startTestServer({
       nebiusApiKey: 'conc-neb-key',
+      modelRatesJson: SYNTHETIC_TEST_RATES_JSON,
       budget: {
         nebiusMaxRequests: 2,
         nebiusMaxTokensBudget: 100_000,
@@ -1129,6 +1196,7 @@ describe('F5 API schedule parity, sanitized /health endpoints, blank config, and
 
     const srv = await startTestServer({
       nebiusApiKey: 'json-parity-key',
+      modelRatesJson: SYNTHETIC_TEST_RATES_JSON,
       budget: {
         nebiusMaxRequests: 2,
         nebiusMaxTokensBudget: 40_000,
@@ -1291,9 +1359,11 @@ describe('F5 API schedule parity, sanitized /health endpoints, blank config, and
         tavilyEndpointUrl: string;
         configuredModelFast: string;
         configuredModelReasoning: string;
+        adapters: { token_factory: { endpointAllowed: boolean } };
       };
-      assert.equal(data.nebiusBaseUrl, 'https://custom-nebius.example/v1');
-      assert.equal(data.tavilyEndpointUrl, 'https://custom-tavily.example/search');
+      assert.equal(data.nebiusBaseUrl, REDACTED_ENDPOINT_LABEL);
+      assert.equal(data.tavilyEndpointUrl, REDACTED_ENDPOINT_LABEL);
+      assert.equal(data.adapters.token_factory.endpointAllowed, false);
       assert.equal(data.configuredModelFast, 'custom/fast');
       assert.equal(data.configuredModelReasoning, 'custom/reasoning');
     } finally {
@@ -1349,7 +1419,7 @@ describe('F5 API schedule parity, sanitized /health endpoints, blank config, and
         baseUrl: '   ',
         fastModel: '',
         reasoningModel: '  ',
-        ledger: makeEnabledLedger(),
+        durableLedger: makeEnabledDurableLedger(),
         fetchImpl: async (url, init) => {
           nebCalls += 1;
           assert.equal(String(url), `${DEFAULT_NEBIUS_BASE_URL}/chat/completions`);
@@ -1373,7 +1443,7 @@ describe('F5 API schedule parity, sanitized /health endpoints, blank config, and
       {
         apiKey: 'tav-badjson-key',
         endpointUrl: '   ',
-        ledger: makeEnabledLedger(),
+        durableLedger: makeEnabledDurableLedger(),
         fetchImpl: async (url) => {
           assert.equal(String(url), DEFAULT_TAVILY_URL);
           return new Response('not-json', { status: 200 });
@@ -1400,7 +1470,7 @@ describe('F5 API schedule parity, sanitized /health endpoints, blank config, and
     const badEndpointRes = await groundStandardsWithTavily(manyStandards, {
       apiKey: 'test-key',
       endpointUrl: 'http://remote.example/search',
-      ledger: makeEnabledLedger(),
+      durableLedger: makeEnabledDurableLedger(),
     });
     assert.equal(badEndpointRes.status, 'error');
     assert.equal(badEndpointRes.trace.length, MAX_STANDARDS_PER_REQUEST);

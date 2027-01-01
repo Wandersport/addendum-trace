@@ -2,26 +2,32 @@
 
 AddendumTrace audits public tender addenda against a baseline RFP and Bill of Quantities (BoQ) schedule (CSV, TSV, or JSON). It tracks chained overrides and partial reverts without double counting, verifies every clause quote against exact Unicode code-point offsets and SHA-256 digests, and recosts BoQ lines using deterministic `BigInt` integer-cents math.
 
-* **Live demo (offline deterministic browser build):** [https://wandersport.github.io/ws100-tools/addendum-trace/](https://wandersport.github.io/ws100-tools/addendum-trace/)
+* **Public demo path (offline deterministic browser build):** [https://wandersport.github.io/ws100-tools/addendum-trace/](https://wandersport.github.io/ws100-tools/addendum-trace/) (portable `base: './'` build; redeploy Pages if updating from an earlier path)
 * **Downloadable silent walkthrough video (V2, 1:55, 1920x1080 H.264, 24.2 MB, burned-in captions, no audio):** [demo-addendum-trace.mp4](demo-addendum-trace.mp4)
 * **Source repository:** [https://github.com/Wandersport/addendum-trace](https://github.com/Wandersport/addendum-trace)
 * **License:** MIT (`LICENSE`, Copyright 2026 Wandersport)
 
 **Current status (honest disclosure):**
 * **Hackathon status:** Solo registered, **not submitted**.
-* **Builder Program status:** Application submitted Dec 26, 2026 (acknowledgment received only; review pending, **not funded**).
-* **No live provider traffic or credit use:** Neither Nebius Token Factory nor Tavily Search has been called against live credentials yet. All built-in demos, previews, exports, automated tests, and media run strictly offline with deterministic logic, fictional tenders, and mocked `fetchImpl` adapters inside `server/server.test.ts`.
-* **Still pending before Devpost submission:** Confirmed Builder Program funding, live direct Nebius Token Factory (and optional Tavily) integration evidence, hands-on product feedback, and a final narrated English demo video under 3 minutes with audio (`demo-addendum-trace.mp4` is a silent captioned walkthrough). See [DEVPOST-SUBMIT.md](DEVPOST-SUBMIT.md).
+* **Offline checks:** 169 passing tests. Four golden cases cover cost, margin and 60 unique citation spans. Model rows are request previews, not live inference scores. [Nebius lists Nemotron 3 Nano](https://nebius.com/services/token-factory/models/nvidia-nemotron-models-inference); access on this account is unverified.
+* **Builder Program and promo credit evidence:**
+  * **AI Cloud:** $25 offer accepted via Individual promo-only flow; Payments shows a $30.25 tax-inclusive promo and no card details.
+  * **Token Factory:** $25 code applied in onboarding and the owner reports seeing the dashboard, but a separate relay could not verify active credit.
+  * **Cloud endpoint status:** No existing OpenAI-compatible Cloud endpoint was identified; running Serverless AI bills compute and storage, so no unbounded provisioning is permitted.
+  * **No live call or trace, no secrets:** Neither Nebius Token Factory, Nebius AI Cloud, nor Tavily Search has been called against live credentials. Zero API keys or live traces exist in this repository. All built-in demos, previews, evals, exports, automated tests, and media run strictly offline with deterministic logic, fictional tenders, and mocked `fetchImpl` adapters inside `server/server.test.ts`, `server/durableLedger.test.ts`, and `server/audit100_regressions.test.ts`.
+* **Architecture scope note:** This repository contains a browser-first offline app and a local loopback Node client adapter only. It includes zero Nebius AI Cloud deployment manifests or hosted backend infrastructure.
+* **Model catalog status:** The UI, request previews, `npm run eval`, and local server include a first-class selectable NVIDIA Nemotron option (`nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B`) alongside placeholder fast/reasoning defaults (`meta-llama/Llama-3.3-70B-Instruct`, `deepseek-ai/DeepSeek-R1`). Every model ID is marked **pending catalog verification**; live availability is never claimed.
+* **Still pending before Devpost submission:** Verified active credit balances, an approved configured OpenAI-compatible endpoint if using AI Cloud, live authenticated `GET /v1/models` catalog check, live direct provider evidence (with explicit bounded rates in local `.env` under the shared USD $1.00 durable cap), hands-on product feedback, and a final narrated English demo video under 3 minutes with audio (`demo-addendum-trace.mp4` is a silent captioned walkthrough). See [DEVPOST-SUBMIT.md](DEVPOST-SUBMIT.md).
 
 ## Judge Quickstart (2 Minutes, Offline First)
 
 No signup, server, or API keys are required.
 
-1. Open [https://wandersport.github.io/ws100-tools/addendum-trace/](https://wandersport.github.io/ws100-tools/addendum-trace/) (or watch [demo-addendum-trace.mp4](demo-addendum-trace.mp4) directly).
-2. Select **`ES/EN Licitación`** (the 4th fictional bilingual case, `LIC-ALB-2027-0284-ES`) to inspect a 10x luminaire unit flip (`C-1.1`), a chained Addendum 2 partial revert (`C-1.2`), an ISO 50001 negated mandate with a `4.800,00 €` fee (`C-2.1`), `30/30` exact Unicode SHA-256 spans, and semicolon-delimited Spanish CSV decimals.
+1. Open the deployed build at [https://wandersport.github.io/ws100-tools/addendum-trace/](https://wandersport.github.io/ws100-tools/addendum-trace/) or run `npm run build && npm run preview` locally (or watch [demo-addendum-trace.mp4](demo-addendum-trace.mp4) directly).
+2. Select **`ES/EN Licitación`** (the 4th fictional bilingual case, `LIC-ALB-2027-0284-ES`) to inspect a 10x luminaire unit flip (`C-1.1`), a chained Addendum 2 partial revert (`C-1.2`), an ISO 50001 negated mandate with a `4.800,00 €` fee (`C-2.1`), `16/16` unique exact Unicode SHA-256 spans, and semicolon-delimited Spanish CSV decimals.
 3. Open **BoQ Recost & Margin** and sweep the Target Gross Margin slider (`-5.00%` to `60.00%`) or inspect manual per-line adjustments.
 4. Select **Custom Import** (`BYO`) to paste or upload arbitrary UTF-8 `.txt`/`.md`/`.text` RFPs and addenda plus a `.csv`/`.tsv`/`.json`/`.txt` cost schedule (English or Spanish headers and decimals).
-5. Click **Trace & Budget** in the header to inspect the offline provider request preview (Nebius Attempt 1 and Retry Attempt 2 JSON, conservative local token estimates, planned Tavily queries, and fail-closed `0` budget caps) with zero network traffic.
+5. Use the compact **Adapter** and **Model** bar under the case summary (or in **Server & Integrations**) to choose between **Nebius Token Factory** and **Nebius AI Cloud** and select **NVIDIA Nemotron Super 49B v1 (candidate)** (`nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B`, pending catalog verification). Click **Trace & Budget** in the header to inspect the exact offline request preview JSON, conservative local token estimates, planned Tavily queries, and fail-closed budget caps with zero network traffic.
 6. Click **Download HTML brief** or **Download JSON** to export a self-contained audit brief (strict CSP, zero `<script>` tags).
 
 ## Workspace Tabs & Exports
@@ -30,7 +36,7 @@ No signup, server, or API keys are required.
 * **BoQ Recost & Margin:** Target gross margin slider (`-5.00%` to `60.00%`), SVG category cost exposure chart, BoQ recost ledger with unit-flip flags, and manual per-line adjustment inspector.
 * **Risks & Standards:** Severity-sorted procurement risk register linked to clauses and BoQ lines, plus an external public standards table (`external_unverified` by default; opt-in `offline_sample_fixture` synthetic entries for demo only).
 * **Edit Sources & CSV:** In-browser editors and file uploaders for metadata, baseline RFP, ordered addenda (add, remove, reorder), live SHA-256 document digests, and CSV/TSV/JSON cost schedules (`Add sample row`, `Load JSON example`, `Convert to CSV`, and inline row/column validation errors).
-* **Server & Integrations:** Explicit opt-in connector to the standalone loopback Node 22 server (`npm run server`) with health snapshot, budget meters, and live/stale state tracking.
+* **Server & Integrations:** Explicit opt-in connector to the standalone loopback Node 22 server (`npm run server`) with separate **Nebius Token Factory** and **Nebius AI Cloud** adapters, selectable model options (including candidate `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B`, pending catalog verification), sanitized health snapshot, shared USD $1.00 durable ledger status, and live/stale state tracking.
 * **Trace & Budget Drawer:** Four-tab dialog (**Overview & Budget**, **Nebius Payload**, **Tavily Queries**, **Attempt Ledger**) comparing shared-builder offline previews against recorded server run attempts.
 * **Exports:**
   * **HTML brief:** Static HTML with `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none';`, HTML escaping, allowlisted severity classes, sanitized HTTP(S) URLs, and zero `<script>` tags.
@@ -40,12 +46,17 @@ No signup, server, or API keys are required.
 
 All four built-in scenarios in `src/engine/cases.ts` are **fictional procurement tenders** verified deterministically offline:
 
-| Case ID | Label | Jurisdiction / Currency | Docs | Findings | Needs Review | Baseline Cost | Revised Cost | Delta | Unrepriced Margin | Baseline-Margin Target Bid | Span Gate |
+| Case ID | Label | Jurisdiction / Currency | Docs | Findings | Needs Review | Baseline Cost | Revised Cost | Delta | Unrepriced Margin | Baseline-Margin Target Bid | Unique Span Gate |
 | :- | :- | :- | -: | -: | -: | -: | -: | -: | -: | -: | :- |
-| `eu-solar-microgrid` | EU Solar Microgrid | EU / EUR | 3 | 7 | 3 | €83,820.00 | €464,050.00 | +€380,230.00 | -276.05% | €599,315.51 | 30/30 |
-| `us-water-telemetry` | US Water SCADA | US / USD | 4 | 7 | 5 | $34,860.00 | $125,050.00 | +$90,190.00 | -132.94% | $165,017.15 | 30/30 |
-| `eu-hospital-hvac` | EU Hospital HVAC | EU / EUR | 3 | 5 | 4 | €23,620.00 | €123,090.00 | +€99,470.00 | -265.58% | €159,051.56 | 22/22 |
-| `es-municipal-energy-retrofit` | ES/EN Licitación | EU / EUR | 3 | 7 | 5 | €138,850.00 | €465,750.00 | +€326,900.00 | -121.89% | €606,761.34 | 30/30 |
+| `eu-solar-microgrid` | EU Solar Microgrid | EU / EUR | 3 | 7 | 3 | €83,820.00 | €464,050.00 | +€380,230.00 | -276.05% | €599,315.51 | 16/16 |
+| `us-water-telemetry` | US Water SCADA | US / USD | 4 | 7 | 5 | $34,860.00 | $125,050.00 | +$90,190.00 | -132.94% | $165,017.15 | 16/16 |
+| `eu-hospital-hvac` | EU Hospital HVAC | EU / EUR | 3 | 5 | 4 | €23,620.00 | €123,090.00 | +€99,470.00 | -265.58% | €159,051.56 | 12/12 |
+| `es-municipal-energy-retrofit` | ES/EN Licitación | EU / EUR | 3 | 7 | 5 | €138,850.00 | €465,750.00 | +€326,900.00 | -121.89% | €606,761.34 | 16/16 |
+
+Note on unpriced zero-revenue cost lines and rounding:
+
+* Lines with zero baseline revenue and positive revised cost (`BOQ-201` `+€3,500.00`, `US-201` `+$4,200.00`, `LIC-201` `+€4,800.00`) display `Loss (N/A)` in crimson rather than `0.00%` so unpriced loss exposure is never masked as breakeven.
+* On `es-municipal-energy-retrofit`, the sum of rounded per-line target bids (`€606,761.34`) differs by `€0.01` from the aggregate formula `bidForTargetMarginCents(46575000, 2324)` (`€606,761.33`). Both the BoQ view and `npm run eval` disclose this difference explicitly.
 
 Highlights of the 4th fictional bilingual case (`es-municipal-energy-retrofit`, `LIC-ALB-2027-0284-ES`, Ayuntamiento de Alborada del Mar, Ficticio / Fictional):
 
@@ -84,63 +95,84 @@ Each built-in case also includes synthetic `offlineStandardFixtures` pointing to
 
 Both modes share the exact same payload builders in `src/engine/providerTrace.ts` (`buildNebiusChatRequestBody`, `buildTavilySearchRequestBody`, `buildOfflineProviderPreview`):
 
-* **Offline preview (default):** Runs inside the browser with zero network calls and zero credentials. Shows the exact Nebius chat request JSON for Attempt 1 and Retry Attempt 2 (`reasoning` tier when `addenda.length >= 2`, else `fast`), conservative UTF-8 token estimates, and per-standard Tavily search query payloads (highlighting any overflow beyond `25` standards).
-* **Live server trace (opt-in only):** Populated only when the standalone Node 22 server runs `POST /tenders/trace`. Records every attempt with `outboundAttempted` (`YES`/`NO`), outcome (`ok`, `partial_review`, `retrieved_unverified`, `skipped_missing_key`, `blocked_zero_cap`, `blocked_invalid_budget`, `blocked_request_limit`, `blocked_token_budget`, `blocked_invalid_endpoint`, `blocked_per_request_cap`, `invalid_response`, `http_error`, `redirect_blocked`, `network_error`), HTTP status, latency, sanitized endpoint label, reserved/committed tokens, and provider-reported usage. Editing documents, decisions, adjustments, or target margin locally reverts KPIs/exports to offline deterministic mode and marks the prior server trace `Stale`.
+* **Offline preview (default):** Runs inside the browser with zero network calls and zero credentials. Choosing an adapter and model (such as `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B`, pending catalog verification) updates the exact chat request JSON for Attempt 1 and Retry Attempt 2 (`reasoning` tier when `addenda.length >= 2` unless an explicit model is selected), conservative UTF-8 token estimates, and per-standard Tavily search query payloads (highlighting any overflow beyond `25` standards). When **Nebius AI Cloud** is selected without an explicitly configured `NEBIUS_AI_CLOUD_BASE_URL`, the UI states that the endpoint is unconfigured rather than inventing a URL or reusing Token Factory.
+* **Live server trace (opt-in only):** Populated only when the standalone Node 22.18+ server runs `POST /tenders/trace`. Records every attempt with `adapter` (`token_factory` or `ai_cloud`), `outboundAttempted` (`YES`/`NO`), outcome (`ok`, `partial_review`, `retrieved_unverified`, `skipped_missing_key`, `blocked_zero_cap`, `blocked_invalid_budget`, `blocked_request_limit`, `blocked_token_budget`, `blocked_usd_cap`, `blocked_invalid_endpoint`, `blocked_per_request_cap`, `invalid_response`, `http_error`, `redirect_blocked`, `network_error`), HTTP status, latency, sanitized endpoint label, reserved/committed tokens, worst-case input tokens, reserved/committed nanoUSD, budget reason code, and provider-reported usage. Editing documents, decisions, adjustments, target margin, adapter, or model selection locally reverts KPIs/exports to offline deterministic mode, invalidates in-flight responses, and marks any prior server trace `Stale`.
 
-## Fail-Closed Budget Configuration & Assumptions
+## Separate Provider Adapters & Fail-Closed Budget Configuration
 
-All outbound provider caps live in `server/index.ts` and `src/engine/providerTrace.ts` and default to **zero**:
+AddendumTrace keeps **Nebius Token Factory** (`server/nebiusClient.ts`) and **Nebius AI Cloud** (`server/nebiusAiCloudClient.ts`) strictly isolated via `server/openaiAdapterShared.ts`. Neither adapter borrows keys, endpoints, or origin allowlists from the other, and no undocumented endpoint URL or provider price is ever invented. Both adapters and Tavily exclusively enforce `DurableBudgetLedger` (legacy in-memory ledgers are never accepted).
+
+* **Nebius Token Factory:** Uses `NEBIUS_API_KEY`, default `https://api.tokenfactory.nebius.com/v1`, strict origin `https://api.tokenfactory.nebius.com` only, path `/v1`, `/v1/`, or `/v1/chat/completions` (no trailing slash on `/chat/completions/`), no redirects (`redirect: 'error'`), no credentials/query/hash.
+* **Nebius AI Cloud:** Uses separate `NEBIUS_AI_CLOUD_API_KEY`, empty default `NEBIUS_AI_CLOUD_BASE_URL` (fails closed until set explicitly in local gitignored `.env`), and strict exact origin matching against `NEBIUS_AI_CLOUD_ALLOWED_ORIGINS` (HTTPS port 443 valid DNS hostnames on `*.nebius.com` or `*.nebius.ai`, explicitly excluding `api.tokenfactory.nebius.com`, `*.tokenfactory.nebius.com`, and legacy studio hosts `api.studio.nebius.ai` / `api.studio.nebius.com`), path `/v1`, `/v1/`, or `/v1/chat/completions`, no redirects. Non-443 ports and non-`/v1` custom paths are intentionally rejected until explicitly documented and configured.
+* **Tavily Search:** Uses `TAVILY_API_KEY`, default `https://api.tavily.com/search`, strict origin `https://api.tavily.com` only, path `/search`, no redirects.
+* **Secrets handling:** No API keys ever appear in browser bundles, React state, exports, or `/health` responses. Configure credentials, explicit endpoints, and bounded rates solely in a local gitignored `.env` file loaded by `server/env.ts` (anchored to the package root and restricted to an explicit allowlist of AddendumTrace variables) when starting `npm run server`.
+
+All outbound provider caps default to **zero**, and a **shared hard USD $1.00 cumulative limit** spans all models, adapters, retries, concurrent requests, and server restarts via an atomic durable ledger (`server/durableLedger.ts`):
 
 | Env Var | Default | Allowed Range | Behavior |
 | :- | -: | -: | :- |
-| `NEBIUS_MAX_REQUESTS` | `0` | `0..50` | Max Nebius HTTP attempts (including retries) per server process |
-| `NEBIUS_MAX_TOKENS_BUDGET` | `0` | `0..250,000` | Max conservative reserved/committed tokens per server process |
-| `NEBIUS_MAX_OUTPUT_TOKENS` | `1,200` | `1..4,096` | Sent as `max_tokens` on every Nebius request |
-| `TAVILY_MAX_REQUESTS` | `0` | `0..100` | Max Tavily search HTTP requests per server process |
+| `NEBIUS_MAX_REQUESTS` | `0` | `0..50` | Max cumulative LLM HTTP attempts (including retries) tracked durably |
+| `NEBIUS_MAX_TOKENS_BUDGET` | `0` | `0..250,000` | Max cumulative conservative reserved/committed tokens tracked durably |
+| `NEBIUS_MAX_OUTPUT_TOKENS` | `1,200` | `1..4,096` | Sent as `max_tokens` on every LLM request |
+| `TAVILY_MAX_REQUESTS` | `0` | `0..100` | Max cumulative Tavily search HTTP requests tracked durably |
+| `USD_HARD_CAP` | `1.00` (if unset) | `(0, 1.00]` | Shared hard cumulative USD ceiling (blank or `0` fails closed as `$0.00`, cannot exceed `$1.00`) |
+| `BUDGET_LEDGER_PATH` | package-root `.addendum-trace-ledger.json` | local file path | Gitignored atomic durable ledger anchored to repo root (blank fails closed) |
+| `PROVIDER_MODEL_RATES_JSON` | empty (disabled) | strict JSON map | Explicit bounded `<adapter>:<model>` rates (`inputUsdPer1M` `<= $100`, `outputUsdPer1M` `<= $500`); unknown rates fail closed |
+| `TAVILY_USD_PER_REQUEST` | empty (disabled) | `(0, 1.00]` | Explicit per-query Tavily USD cost; unknown rate fails closed |
 
-Other optional server variables: `HOST` (`127.0.0.1`), `PORT` (`8787`), `NEBIUS_API_KEY`, `NEBIUS_BASE_URL` (`https://api.tokenfactory.nebius.com/v1`), `NEBIUS_MODEL_FAST` or `NEBIUS_MODEL` (placeholder default `meta-llama/Llama-3.3-70B-Instruct`), `NEBIUS_MODEL_REASONING` (placeholder default `deepseek-ai/DeepSeek-R1`), `TAVILY_API_KEY`, `TAVILY_ENDPOINT_URL` (`https://api.tavily.com/search`).
+Other optional server variables: `HOST` (`127.0.0.1`; strictly loopback `127.0.0.1`, `localhost`, or `::1` only), `PORT` (`8787` if unset; blank, `0`, or invalid fails closed), `NEBIUS_API_KEY`, `NEBIUS_BASE_URL`, `NEBIUS_MODEL_FAST` or `NEBIUS_MODEL`, `NEBIUS_MODEL_REASONING`, `NEBIUS_AI_CLOUD_API_KEY`, `NEBIUS_AI_CLOUD_BASE_URL`, `NEBIUS_AI_CLOUD_ALLOWED_ORIGINS`, `NEBIUS_AI_CLOUD_MODEL_FAST` or `NEBIUS_AI_CLOUD_MODEL`, `NEBIUS_AI_CLOUD_MODEL_REASONING`, `TAVILY_API_KEY`, `TAVILY_ENDPOINT_URL`.
 
-Key assumptions and limits:
+Key guarantees and limits:
 
-* **Fail-closed validation:** Any single invalid budget value (negative, float, `NaN`, `Infinity`, blank, non-digit string, or above hard ceiling) marks config invalid and forces all outbound caps to `0`. Nebius requires **both** `NEBIUS_MAX_REQUESTS > 0` and `NEBIUS_MAX_TOKENS_BUDGET > 0`.
-* **Atomic reservations & conservative commit:** `ServerBudgetLedger` reserves requests and tokens synchronously before every `await` (including retry attempt 2 and per-standard Tavily queries) so concurrent requests cannot overspend. If an outbound call fails or omits usage tokens, `max(totalReservedTokens, reportedTotalTokens)` remains committed; pre-flight blocks release reservations.
-* **In-memory per-process ledger (restarts reset counters):** Budget usage is **not** persisted to disk or a database. Restarting `npm run server` resets used and reserved counters back to `0`. Operators must maintain external provider spending limits and avoid unattended restart loops.
-* **Heuristic token estimate, not billing:** Pre-flight estimates use `ceil(utf8Bytes / 2) + (12 per msg + 16) + ceil(15% margin + 32) + max_tokens` (`isProviderPrice: false`). It is not an exact model tokenizer and does not represent provider prices or currency charges.
-* **Placeholder model defaults:** Default model IDs in `server/nebiusClient.ts` have not been verified against an authenticated live `GET /v1/models` call. Confirm actual available IDs, balances, pricing, and expiry before enabling live requests.
+* **Fail-closed validation:** Any single invalid budget cap, blank or zero `USD_HARD_CAP`, `USD_HARD_CAP > 1.00`, blank `BUDGET_LEDGER_PATH`, malformed model ID, API key containing control characters, malformed rate JSON, zero/negative/excess rate, unknown model/Tavily rate, missing API key, unconfigured AI Cloud URL, or disallowed endpoint origin blocks dispatch pre-flight with zero outbound traffic. Client request payloads attempting to override keys, rates, or USD caps return HTTP `400`.
+* **Atomic durable ledger & corruption handling:** `DurableBudgetLedger` uses an exclusive lock file (`openSync(..., 'wx', 0o600)`) with non-blocking async retry in server adapters (keeping `/health` responsive during lock contention), UUID-scoped reservation and temp-file IDs, atomic temp write with `fsync`, `rename`, symlink rejection, schema validation, active reservation sum verification, saturating safe-integer token accounting, and a SHA-256 integrity checksum. Corrupt JSON, checksum mismatch, symlink paths, wrong `schemaVersion`, missing parent directories, or stuck lock timeouts fail closed without overwriting the existing file.
+* **Conservative worst-case USD reservation & no refunds:** Reserves exact BigInt nanoUSD using `totalUtf8Bytes + framingOverheadTokens + safetyMarginTokens` (1 token per UTF-8 byte worst case) plus full `max_tokens` with upward ceiling rounding before every `await`, including retry attempt 2 and per-standard Tavily queries. Outbound failures, timeouts, HTTP errors, redirects, missing usage, and simulated restarts with active crash reservations stay committed (no refund). If provider-reported usage exceeds the reserve, the full actual cost is charged to prevent silent overruns.
+* **Unverified catalog defaults:** Default and candidate model IDs (including `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B`) have not been verified against a live `GET /v1/models` call. Confirm actual available IDs, activated balances, expiry dates, and exact published token prices before configuring local `.env` rates and enabling live calls.
 
 ## Security & Privacy
 
 * **Zero bundled secrets or personal data:** Static browser assets contain no API keys, analytics, cookies, or personal data.
 * **Browser CSP (`index.html`):** `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'self'; form-action 'self';`
-* **Loopback-only server connector:** `isAllowedLoopbackServerUrl` accepts only `http://` or `https://` on `127.0.0.1` or `localhost` with no credentials, extra path, query string, or fragment.
-* **HTTP server hardening (`server/index.ts`):** Loopback `Origin` allowlist (`127.0.0.1`, `localhost`, `[::1]`, or omitted for CLI callers; others `403`), `Content-Type: application/json` (`415`), `2 MB` body limit (`413`), invalid UTF-8/JSON (`400`), rejects client-supplied `externalAiFindings` (`400`), rejects client-supplied `externalStandards` unless `useOfflineSampleFixtures: true` with `offline_sample_fixture` / `fixture` entries only (`400`), rejects provider dispatch on invalid/empty schedules (`400`), and blocks prototype-pollution keys.
-* **Upstream provider safety:** Endpoints must use HTTPS (or loopback HTTP for local tests) with no embedded credentials, query strings, or fragments; `redirect: 'error'` prohibits redirects; timeouts default to `20 s` for Nebius (max `60 s`) and `15 s` for Tavily (max `30 s`); `Authorization: Bearer` headers only; API keys redacted from errors; invalid endpoint URLs redacted in `/health` and trace output.
+* **Loopback-only server connector:** `isAllowedLoopbackServerUrl` accepts only `http://` on `127.0.0.1` or `localhost` (matching the CSP `connect-src`) with no credentials, extra path, query string, or fragment.
+* **HTTP server hardening (`server/index.ts`):** `HOST` binding strictly enforces loopback (`127.0.0.1`, `localhost`, or `::1`); blank or invalid `PORT` fails closed; loopback `Origin` allowlist (`127.0.0.1`, `localhost`, `[::1]`, or omitted for CLI callers; others `403`); `Content-Type: application/json` (`415`); `2 MB` body limit (`413`); invalid UTF-8/JSON (`400`); rejects client-supplied `externalAiFindings` (`400`); rejects client-supplied `externalStandards` unless `useOfflineSampleFixtures: true` with `offline_sample_fixture` / `fixture` entries only (`400`); rejects provider dispatch on invalid/empty schedules (`400`); and blocks prototype-pollution keys.
+* **Upstream provider safety:** Endpoints must match strict documented HTTPS origins on port 443 with exact paths (no loopback HTTP exception for provider endpoints, no embedded credentials, query strings, or fragments); `redirect: 'error'` prohibits redirects; timeouts default to `20 s` for Nebius (max `60 s`) and `15 s` for Tavily (max `30 s`); `Authorization: Bearer` headers only; API keys containing control characters are blocked pre-flight without charging budget and redacted from errors; untrusted or invalid endpoint URLs are redacted per adapter in `/health` and trace output.
 * **No AI pricing or fake verification:** Nebius outputs never supply prices and must match verbatim document text or are quarantined. Tavily snippets are sanitized, truncated to `600` chars, SHA-256 hashed, and marked `retrieved_unverified` (`standardsVerified: 0`), never `verified_live`.
 * **Ephemeral local privacy:** Uploaded files, edits, review decisions, and manual adjustments stay in React memory only (no `localStorage` or database). Export HTML or JSON briefs before reloading or closing the tab.
 
-## Reproducible Node 22 Commands
+## Reproducible Evaluation (`npm run eval`)
 
-`package.json` requires `"node": ">=22"` and `.github/workflows/ci.yml` targets Node `'22'`. Local verification ran on Node `v26.15.1` (`116/116` tests passing across `20` suites; client/server typecheck and Vite `7.3.8` build succeeded).
+`scripts/eval.ts` runs an offline side-by-side model and provenance evaluation across all four fictional cases (including Spanish `es-municipal-energy-retrofit`):
+
+* Checks independent golden exact baseline cost, revised cost, cost delta, tax/inc-tax totals, baseline/revised margin cents, unrepriced margin bps, target margin bid, target margin sweeps (`-500`, `0`, `2500`, `6000` bps), unpriced zero-revenue loss lines (`BOQ-201`, `US-201`, `LIC-201`), unit flips, chained overrides, review counts, expected clause IDs, change types, linked BoQ IDs, exact standard code sets, document SHA-256 digests, and unique verified Unicode citation spans (`16/16`, `16/16`, `12/12`, `16/16`, including `priorEffectiveSpan` validation and independent `verifyUnicodeSpan` / `sha256Hex` checks).
+* Exercises non-BMP Unicode code-point span verification (confirming surrogate-pair expansion and UTF-16 slice mismatch), `reviewDecisions` + `lineAdjustments` determinism, and discloses the `€0.01` sum-of-lines vs aggregate rounding note on `es-municipal-energy-retrofit`.
+* Verifies offline provenance invariants (`deterministic-local`, `externalVerifiedCount: 0`, all standards `external_unverified`, zero live calls).
+* Displays candidate model and adapter tracks side by side (`meta-llama/Llama-3.3-70B-Instruct`, `deepseek-ai/DeepSeek-R1`, and `nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B` on both `token_factory` and `ai_cloud`), strictly labeled `OFFLINE_PREVIEW_ONLY` / `NOT_EXECUTED_OFFLINE` with zero fabricated model outputs or duplicate fake score columns.
+* Exits with a nonzero status code on any regression and runs in `.github/workflows/ci.yml` (including `--json` mode validation).
+
+## Reproducible Node 22.18+ Commands
+
+`package.json` requires `"node": ">=22.18.0"` (for unflagged TypeScript type stripping) and `.github/workflows/ci.yml` targets Node `'22.18'`. Local verification ran on Node `v26.15.1` (`169/169` tests passing across `31` suites; `npm run eval` passed `4/4` golden cases plus non-BMP Unicode and override checks with `0` live calls; client, server, and test typechecks plus Vite `7.3.8` build succeeded).
 
 ```sh
 node -v
 npm ci
 npm test
+npm run eval
 npm run typecheck
 npm run build
 npm run preview
-# Open http://127.0.0.1:4173/ws100-tools/addendum-trace/
+# Open http://127.0.0.1:4173/
 npm run dev
 npm run server
-# Listens at http://127.0.0.1:8787 (GET /health, POST /tenders/trace)
+# Listens strictly on loopback http://127.0.0.1:8787 (GET /health, POST /tenders/trace)
 ```
 
-`vite.config.ts` sets `base: '/ws100-tools/addendum-trace/'`, so `npm run preview` serves the production build under `/ws100-tools/addendum-trace/`.
+`vite.config.ts` sets `base: './'`, so built assets are portable across root or subpath static deployments and `npm run preview` serves the app at `http://127.0.0.1:4173/`.
 
 ### Local Server Routes
 
-* **`GET /health`:** Returns `ok`, `service`, `nebiusConfigured`, `tavilyConfigured`, sanitized `nebiusBaseUrl` and `tavilyEndpointUrl` (reflecting active env overrides), `configuredModelFast`, `configuredModelReasoning`, and live `budget` snapshot. Unsupported methods return `405`.
-* **`POST /tenders/trace`:** Accepts `TraceRequest` JSON and returns `TraceResult` JSON (`documents`, `findings`, `lines`, `standards`, `risks`, `summary`, `spanValidation`, `csvErrors`, `integration` including `providerTrace`).
+* **`GET /health`:** Returns `ok`, `service`, `nebiusConfigured`, `nebiusAiCloudConfigured`, `tavilyConfigured`, per-adapter sanitized `nebiusBaseUrl`, `nebiusAiCloudBaseUrl`, and `tavilyEndpointUrl`, sanitized `configuredModelFast` and `configuredModelReasoning`, `adapters` status (including `endpointAllowed`, `allowedOriginsValid`, `allowedOriginsErrors`, and `modelConfigValid`), `modelCatalog` (marking every option `pending_catalog_verification`), and durable `budget` snapshot including `usd`. Unsupported methods return `405`.
+* **`POST /tenders/trace`:** Accepts `TraceRequest` JSON (including optional `nebiusProvider` and validated `selectedModel`, rejecting client-supplied key/rate/USD-cap overrides with `400`) and returns `TraceResult` JSON (`documents`, `findings`, `lines`, `standards`, `risks`, `summary`, `spanValidation`, `csvErrors`, `integration` including accurate single- or dual-provider `engineMode` and `providerTrace`).
 
 ## Media
 

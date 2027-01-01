@@ -401,19 +401,25 @@ describe('strict fail-closed budget config and atomic ledger', () => {
     assert.match(nebiusZeroTavilyActive.snapshot().note, /Nebius fails closed/i);
   });
 
-  it('enforces safe integer bounds in extractNebiusUsage and summarizeTraceAttempts', () => {
+  it('enforces safe integer bounds and flags overflow in extractNebiusUsage and summarizeTraceAttempts', () => {
     assert.deepEqual(
       extractNebiusUsage({ prompt_tokens: Number.MAX_SAFE_INTEGER, completion_tokens: 1 }),
-      { promptTokens: Number.MAX_SAFE_INTEGER, completionTokens: 1, totalTokens: null },
+      {
+        promptTokens: Number.MAX_SAFE_INTEGER,
+        completionTokens: 1,
+        totalTokens: null,
+        overflowed: true,
+        rawMaxTokens: '9007199254740992',
+      },
     );
-    assert.deepEqual(
-      extractNebiusUsage({ prompt_tokens: 1e308, completion_tokens: 10 }),
-      { promptTokens: null, completionTokens: 10, totalTokens: null },
-    );
-    assert.equal(
-      extractNebiusUsage({ total_tokens: Number.MAX_SAFE_INTEGER + 100 }),
-      null,
-    );
+    const huge = extractNebiusUsage({ prompt_tokens: 1e308, completion_tokens: 10 });
+    assert.equal(huge?.promptTokens, null);
+    assert.equal(huge?.completionTokens, 10);
+    assert.equal(huge?.totalTokens, null);
+    assert.equal(huge?.overflowed, true);
+    const overSafe = extractNebiusUsage({ total_tokens: Number.MAX_SAFE_INTEGER + 100 });
+    assert.equal(overSafe?.totalTokens, null);
+    assert.equal(overSafe?.overflowed, true);
 
     const ledger = ServerBudgetLedger.createDefaultZero();
     const overflowSummary = summarizeTraceAttempts(

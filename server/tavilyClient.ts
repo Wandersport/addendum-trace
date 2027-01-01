@@ -1,16 +1,18 @@
 import { sanitizeExternalUrl } from '../src/engine/export.ts';
 import {
+  ALLOWED_TAVILY_ORIGIN,
   buildTavilySearchRequestBody,
   DEFAULT_TAVILY_URL,
-  isAllowedProviderEndpoint,
+  hasControlChars,
+  isAllowedTavilyEndpoint,
   MAX_STANDARDS_PER_REQUEST,
-  safeEndpointLabel,
-  ServerBudgetLedger,
+  safeAdapterEndpointLabel,
   type ProviderAttemptOutcome,
   type ProviderTraceEntry,
 } from '../src/engine/providerTrace.ts';
 import { sha256Hex } from '../src/engine/sha256.ts';
 import type { ExternalStandardEvidence } from '../src/engine/types.ts';
+import { DurableBudgetLedger } from './durableLedger.ts';
 
 export { DEFAULT_TAVILY_URL };
 
@@ -19,7 +21,7 @@ export interface TavilyConfig {
   endpointUrl?: string;
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
-  ledger?: ServerBudgetLedger;
+  durableLedger?: DurableBudgetLedger;
   nowIso?: () => string;
 }
 
@@ -56,11 +58,14 @@ export async function groundStandardsWithTavily(
   standards: Array<{ code: string; clauseIds: string[] }>,
   config: TavilyConfig = {},
 ): Promise<TavilyLookupResult> {
-  const apiKey = (config.apiKey ?? '').trim();
-  const ledger = config.ledger ?? ServerBudgetLedger.createDefaultZero();
+  const rawApiKey = config.apiKey ?? '';
+  const apiKeyHasControl = hasControlChars(rawApiKey);
+  const apiKey = rawApiKey.trim();
+  const durableLedger = config.durableLedger ?? DurableBudgetLedger.createDefaultZero();
   const nowFn = config.nowIso ?? (() => new Date().toISOString());
   const endpoint = (config.endpointUrl ?? '').trim() || DEFAULT_TAVILY_URL;
-  const endpointLabel = safeEndpointLabel(endpoint);
+  const endpointValid = isAllowedTavilyEndpoint(endpoint);
+  const endpointLabel = safeAdapterEndpointLabel(endpoint, 'tavily');
   const trace: ProviderTraceEntry[] = [];
 
   if (standards.length === 0) {
@@ -100,6 +105,9 @@ export async function groundStandardsWithTavily(
         maxOutputTokens: null,
         reservedTokens: null,
         committedTokens: null,
+        reservedNanoUsd: '0',
+        committedNanoUsd: '0',
+        budgetReasonCode: 'missing_api_key',
         reportedUsage: null,
         requestBody: buildTavilySearchRequestBody(std.code),
         message,
@@ -121,8 +129,52 @@ export async function groundStandardsWithTavily(
     };
   }
 
-  if (!isAllowedProviderEndpoint(endpoint)) {
-    const message = 'Tavily endpoint URL must use HTTPS (or HTTP on loopback for local testing).';
+  if (apiKeyHasControl) {
+    const message = 'TAVILY_API_KEY contains invalid control characters. Blocked pre-flight without reserving budget.';
+    boundedStandards.forEach((std, idx) => {
+      trace.push({
+        id: `tavily-${idx + 1}`,
+        provider: 'tavily',
+        operation: 'search',
+        endpoint: endpointLabel,
+        method: 'POST',
+        attemptNumber: idx + 1,
+        isRetry: false,
+        model: null,
+        tier: null,
+        standardCode: std.code,
+        requestedAt: nowFn(),
+        latencyMs: 0,
+        outboundAttempted: false,
+        outcome: 'blocked_invalid_budget',
+        httpStatus: null,
+        estimatedInputTokens: null,
+        maxOutputTokens: null,
+        reservedTokens: null,
+        committedTokens: null,
+        reservedNanoUsd: '0',
+        committedNanoUsd: '0',
+        budgetReasonCode: 'invalid_api_key',
+        reportedUsage: null,
+        requestBody: null,
+        message,
+      });
+    });
+    return {
+      status: 'error',
+      evidence: standards.map((std) =>
+        unverifiedEvidence(std, message, 'invalid_api_key'),
+      ),
+      standardsChecked: boundedStandards.length,
+      standardsRetrieved: 0,
+      standardsVerified: 0,
+      message,
+      trace,
+    };
+  }
+
+  if (!endpointValid) {
+    const message = `Tavily endpoint URL must use strict documented origin ${ALLOWED_TAVILY_ORIGIN} with path /search and no credentials, query, or hash.`;
     boundedStandards.forEach((std, idx) => {
       trace.push({
         id: `tavily-${idx + 1}`,
@@ -179,11 +231,10 @@ export async function groundStandardsWithTavily(
   for (let i = 0; i < boundedStandards.length; i += 1) {
     const std = boundedStandards[i]!;
     const requestBody = buildTavilySearchRequestBody(std.code);
-    const reservation = ledger.reserveTavilyRequest();
-
-    if (!reservation.ok) {
+    const res = await durableLedger.reserveTavilyRequestAsync();
+    if (!res.ok) {
       blockedCount += 1;
-      evidence.push(unverifiedEvidence(std, reservation.message, reservation.outcome));
+      evidence.push(unverifiedEvidence(std, res.message, res.outcome));
       trace.push({
         id: `tavily-${i + 1}`,
         provider: 'tavily',
@@ -198,18 +249,26 @@ export async function groundStandardsWithTavily(
         requestedAt: nowFn(),
         latencyMs: 0,
         outboundAttempted: false,
-        outcome: reservation.outcome,
+        outcome: res.outcome,
         httpStatus: null,
         estimatedInputTokens: null,
         maxOutputTokens: null,
         reservedTokens: null,
         committedTokens: null,
+        reservedNanoUsd: '0',
+        committedNanoUsd: '0',
+        budgetReasonCode: res.budgetReasonCode,
         reportedUsage: null,
         requestBody,
-        message: reservation.message,
+        message: res.message,
       });
       continue;
     }
+    const reservedNanoUsd = res.reservedNanoUsd;
+    const finalizeFn = async (args: { outboundAttempted: boolean; outcomeLabel?: string }) => {
+      const fin = await res.finalizeAsync(args);
+      return { committedNanoUsd: fin.committedNanoUsd };
+    };
 
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -220,6 +279,7 @@ export async function groundStandardsWithTavily(
     let httpStatus: number | null = null;
     let outcome: ProviderAttemptOutcome = 'network_error';
     let attemptMessage = '';
+    let committedNanoUsd = 0n;
 
     try {
       outboundAttempted = true;
@@ -308,7 +368,8 @@ export async function groundStandardsWithTavily(
       evidence.push(unverifiedEvidence(std, attemptMessage, msg));
     } finally {
       clearTimeout(timer);
-      reservation.finalize({ outboundAttempted });
+      const fin = await finalizeFn({ outboundAttempted, outcomeLabel: outcome });
+      committedNanoUsd = fin.committedNanoUsd;
       trace.push({
         id: `tavily-${i + 1}`,
         provider: 'tavily',
@@ -329,6 +390,8 @@ export async function groundStandardsWithTavily(
         maxOutputTokens: null,
         reservedTokens: null,
         committedTokens: null,
+        reservedNanoUsd: durableLedger ? (outboundAttempted ? reservedNanoUsd.toString() : '0') : null,
+        committedNanoUsd: durableLedger ? committedNanoUsd.toString() : null,
         reportedUsage: null,
         requestBody,
         message: attemptMessage,

@@ -12,10 +12,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Setup Node 22
+      - name: Setup Node 22.18+
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '22.18'
           cache: 'npm'
 
       - name: Install dependencies
@@ -24,5 +24,11 @@ jobs:
       - name: Run tests
         run: npm test
 
-      - name: Build and typecheck
+      - name: Run reproducible offline eval
+        run: npm run eval
+
+      - name: Verify offline eval JSON mode
+        run: node --disable-warning=ExperimentalWarning -e "import { execFileSync } from 'node:child_process'; const out = execFileSync(process.execPath, ['--disable-warning=ExperimentalWarning', 'scripts/eval.ts', '--json'], { encoding: 'utf8' }); const r = JSON.parse(out); if (!r.ok || r.liveCallsExecuted !== 0 || !r.nonBmpUnicodeCheck?.passed) process.exit(1);"
+
+      - name: Build and typecheck (including tests)
         run: npm run build

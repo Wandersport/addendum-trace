@@ -2,10 +2,13 @@ import { isAllowedLoopbackServerUrl } from '../engine/export.ts';
 import {
   DEFAULT_NEBIUS_BASE_URL,
   DEFAULT_TAVILY_URL,
-  safeEndpointLabel,
+  PROVIDER_ADAPTER_META,
+  safeAdapterEndpointLabel,
+  SELECTABLE_MODEL_OPTIONS,
+  UNCONFIGURED_AI_CLOUD_LABEL,
   type BudgetSnapshot,
 } from '../engine/providerTrace.ts';
-import type { IntegrationReport } from '../engine/types.ts';
+import type { IntegrationReport, NebiusProviderAdapter } from '../engine/types.ts';
 
 export { isAllowedLoopbackServerUrl };
 
@@ -13,11 +16,35 @@ export interface ServerHealthSnapshot {
   ok: boolean;
   service: string;
   nebiusConfigured: boolean;
+  nebiusAiCloudConfigured?: boolean;
   tavilyConfigured: boolean;
   nebiusBaseUrl: string;
+  nebiusAiCloudBaseUrl?: string;
   tavilyEndpointUrl?: string;
   configuredModelFast: string;
   configuredModelReasoning: string;
+  adapters?: {
+    token_factory: {
+      keyConfigured: boolean;
+      baseUrl: string;
+      endpointAllowed: boolean;
+      fastModel: string;
+      reasoningModel: string;
+      modelConfigValid?: boolean;
+    };
+    ai_cloud: {
+      keyConfigured: boolean;
+      baseUrl: string;
+      endpointConfigured: boolean;
+      endpointAllowed: boolean;
+      allowedOriginsConfigured: number;
+      allowedOriginsValid?: boolean;
+      allowedOriginsErrors?: string[];
+      fastModel: string;
+      reasoningModel: string;
+      modelConfigValid?: boolean;
+    };
+  };
   budget?: BudgetSnapshot;
   checkedAt: string;
 }
@@ -25,6 +52,10 @@ export interface ServerHealthSnapshot {
 interface ServerPanelProps {
   serverUrl: string;
   onChangeServerUrl: (url: string) => void;
+  nebiusProvider: NebiusProviderAdapter;
+  onChangeNebiusProvider: (provider: NebiusProviderAdapter) => void;
+  selectedModelOption: string;
+  onChangeSelectedModelOption: (modelOption: string) => void;
   useNebius: boolean;
   onChangeUseNebius: (checked: boolean) => void;
   lookupStandards: boolean;
@@ -32,6 +63,7 @@ interface ServerPanelProps {
   useOfflineSampleFixtures: boolean;
   onChangeUseOfflineSampleFixtures: (checked: boolean) => void;
   health: ServerHealthSnapshot | null;
+  effectiveBudget?: BudgetSnapshot | null;
   integration: IntegrationReport;
   serverActive: boolean;
   serverStale: boolean;
@@ -48,6 +80,10 @@ interface ServerPanelProps {
 export function ServerPanel({
   serverUrl,
   onChangeServerUrl,
+  nebiusProvider,
+  onChangeNebiusProvider,
+  selectedModelOption,
+  onChangeSelectedModelOption,
   useNebius,
   onChangeUseNebius,
   lookupStandards,
@@ -55,6 +91,7 @@ export function ServerPanel({
   useOfflineSampleFixtures,
   onChangeUseOfflineSampleFixtures,
   health,
+  effectiveBudget,
   integration,
   serverActive,
   serverStale,
@@ -68,6 +105,30 @@ export function ServerPanel({
   onOpenTraceDrawer,
 }: ServerPanelProps) {
   const urlValid = isAllowedLoopbackServerUrl(serverUrl);
+  const adapterMeta = PROVIDER_ADAPTER_META[nebiusProvider];
+  const selectedModelMeta =
+    SELECTABLE_MODEL_OPTIONS.find((opt) => opt.id === selectedModelOption) ??
+    SELECTABLE_MODEL_OPTIONS[0]!;
+  const resolvedBudget = effectiveBudget ?? health?.budget ?? null;
+  const usdBudget = resolvedBudget?.usd;
+  const capsAllZero = Boolean(
+    resolvedBudget &&
+      (resolvedBudget.configured.nebiusMaxRequests === 0 ||
+        resolvedBudget.configured.nebiusMaxTokensBudget === 0) &&
+      resolvedBudget.configured.tavilyMaxRequests === 0,
+  );
+  const noRatesConfigured = Boolean(
+    usdBudget &&
+      usdBudget.configuredModelRates.length === 0 &&
+      usdBudget.tavilyUsdPerRequest === null,
+  );
+  const usdSpendEnabled = Boolean(
+    usdBudget &&
+      usdBudget.valid &&
+      usdBudget.ledgerState === 'ok' &&
+      !capsAllZero &&
+      !noRatesConfigured,
+  );
 
   return (
     <section className="server-card" aria-label="Local server and optional integrations">
@@ -80,9 +141,45 @@ export function ServerPanel({
 
       <div className="server-notice">
         Static browser builds never include API keys and never contact external APIs directly.
-        Optional Nebius Token Factory (<span className="mono">NEBIUS_API_KEY</span>) and Tavily Search
-        (<span className="mono">TAVILY_API_KEY</span>) run exclusively inside the standalone Node 22 server
-        started locally with <span className="code-cmd">npm run server</span>.
+        Separate OpenAI-compatible adapters for <strong>Nebius Token Factory</strong> (<span className="mono">NEBIUS_API_KEY</span>)
+        and <strong>Nebius AI Cloud</strong> (<span className="mono">NEBIUS_AI_CLOUD_API_KEY</span>), plus Tavily Search
+        (<span className="mono">TAVILY_API_KEY</span>), run exclusively inside the standalone Node 22 server
+        started locally with <span className="code-cmd">npm run server</span> using a local gitignored <span className="mono">.env</span> file.
+      </div>
+
+      <div className="adapter-select-grid">
+        <label className="field">
+          <span>Provider Adapter (OpenAI-compatible)</span>
+          <select
+            aria-label="Provider adapter"
+            value={nebiusProvider}
+            onChange={(e) => onChangeNebiusProvider(e.target.value as NebiusProviderAdapter)}
+          >
+            <option value="token_factory">Nebius Token Factory (strict api.tokenfactory.nebius.com)</option>
+            <option value="ai_cloud">Nebius AI Cloud (explicit .env endpoint required)</option>
+          </select>
+        </label>
+        <label className="field">
+          <span>Model Selection (for Request Preview & Server)</span>
+          <select
+            aria-label="Model selection"
+            value={selectedModelOption}
+            onChange={(e) => onChangeSelectedModelOption(e.target.value)}
+          >
+            {SELECTABLE_MODEL_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
+      <div className="model-meta-note" role="status">
+        <strong>{adapterMeta.label}:</strong> {adapterMeta.originPolicySummary}
+        <br />
+        <strong>Selected model:</strong>{' '}
+        <span className="mono">{selectedModelMeta.modelId ?? 'tier_auto'}</span> ({selectedModelMeta.availabilityNote})
       </div>
 
       <div className="server-controls">
@@ -147,7 +244,7 @@ export function ServerPanel({
             onChange={(e) => onChangeUseNebius(e.target.checked)}
           />
           <span>
-            Opt in: Request Nebius Token Factory extraction on local server (<span className="mono">useNebius</span>). Extracted quotes are strictly re-verified for exact Unicode spans; model-supplied pricing is never accepted.
+            Opt in: Request {adapterMeta.label} extraction on local server (<span className="mono">useNebius</span>, adapter <span className="mono">{nebiusProvider}</span>). Extracted quotes are strictly re-verified for exact Unicode spans; model-supplied pricing is never accepted.
           </span>
         </label>
         <label className="checkbox-label">
@@ -208,15 +305,41 @@ export function ServerPanel({
             <>
               <div className="mini-kpi-value tone-pos">Reachable ({health.service})</div>
               <p style={{ margin: '6px 0 0', fontSize: '12px' }}>
-                Nebius key configured: <strong>{health.nebiusConfigured ? 'Yes' : 'No'}</strong>
+                Token Factory key configured: <strong>{health.nebiusConfigured ? 'Yes' : 'No'}</strong>
+                <br />
+                AI Cloud key configured: <strong>{health.nebiusAiCloudConfigured ? 'Yes' : 'No'}</strong>
                 <br />
                 Tavily key configured: <strong>{health.tavilyConfigured ? 'Yes' : 'No'}</strong>
                 <br />
-                Models: <span className="mono">{health.configuredModelFast}</span>, <span className="mono">{health.configuredModelReasoning}</span>
+                Token Factory URL: <span className="mono wrap-anywhere">{safeAdapterEndpointLabel(health.nebiusBaseUrl.trim() || DEFAULT_NEBIUS_BASE_URL, 'token_factory')}</span>
+                {health.adapters?.token_factory.endpointAllowed === false && (
+                  <strong className="tone-neg"> (disallowed endpoint)</strong>
+                )}
                 <br />
-                Nebius URL: <span className="mono wrap-anywhere">{safeEndpointLabel(health.nebiusBaseUrl.trim() || DEFAULT_NEBIUS_BASE_URL)}</span>
+                AI Cloud URL:{' '}
+                <span className="mono wrap-anywhere">
+                  {health.adapters?.ai_cloud.endpointConfigured
+                    ? health.adapters.ai_cloud.endpointAllowed
+                      ? health.adapters.ai_cloud.baseUrl
+                      : '[invalid endpoint URL redacted]'
+                    : UNCONFIGURED_AI_CLOUD_LABEL}
+                </span>
+                {health.adapters?.ai_cloud.endpointConfigured &&
+                  health.adapters.ai_cloud.endpointAllowed === false && (
+                    <strong className="tone-neg"> (endpointAllowed: false)</strong>
+                  )}
+                {health.adapters?.ai_cloud.allowedOriginsValid === false && (
+                  <>
+                    <br />
+                    <strong className="tone-neg">
+                      AI Cloud allowlist invalid:{' '}
+                      {(health.adapters.ai_cloud.allowedOriginsErrors ?? []).join(' ') ||
+                        'Check NEBIUS_AI_CLOUD_ALLOWED_ORIGINS.'}
+                    </strong>
+                  </>
+                )}
                 <br />
-                Tavily URL: <span className="mono wrap-anywhere">{safeEndpointLabel((health.tavilyEndpointUrl ?? '').trim() || DEFAULT_TAVILY_URL)}</span>
+                Tavily URL: <span className="mono wrap-anywhere">{safeAdapterEndpointLabel((health.tavilyEndpointUrl ?? '').trim() || DEFAULT_TAVILY_URL, 'tavily')}</span>
                 {health.budget && (
                   <>
                     <br />
@@ -246,9 +369,63 @@ export function ServerPanel({
         </div>
 
         <div className="status-box">
-          <div className="mini-kpi-label">Nebius Token Factory Report</div>
+          <div className="mini-kpi-label">Shared USD $1.00 Durable Ledger</div>
+          {usdBudget ? (
+            <>
+              <div
+                className={`mini-kpi-value ${
+                  !usdBudget.valid || usdBudget.ledgerState !== 'ok'
+                    ? 'tone-neg'
+                    : usdSpendEnabled
+                      ? 'tone-pos'
+                      : 'muted'
+                }`}
+              >
+                {usdBudget.remainingUsd} / {usdBudget.hardCapUsd} remaining
+                {!usdSpendEnabled && usdBudget.valid && usdBudget.ledgerState === 'ok'
+                  ? ' (disabled)'
+                  : ''}
+              </div>
+              <p style={{ margin: '6px 0 0', fontSize: '12px' }}>
+                Ledger state: <strong className="mono">{usdBudget.ledgerState}</strong> ({usdBudget.durable ? 'durable disk lock' : 'in-memory'})
+                <br />
+                Spent: <strong>{usdBudget.spentUsd}</strong> | Reserved: <strong>{usdBudget.reservedUsd}</strong>
+                <br />
+                Explicit model rates: <strong>{usdBudget.configuredModelRates.length}</strong> | Tavily rate:{' '}
+                <strong>{usdBudget.tavilyUsdPerRequest ?? 'Unset (disabled)'}</strong>
+                {!usdSpendEnabled && usdBudget.valid && usdBudget.ledgerState === 'ok' && (
+                  <>
+                    <br />
+                    <strong>
+                      Disabled: {capsAllZero ? 'all outbound caps are 0' : 'no explicit provider rates configured'}.
+                    </strong>
+                  </>
+                )}
+                <br />
+                <span className="muted">{usdBudget.note}</span>
+              </p>
+            </>
+          ) : (
+            <>
+              <div className="mini-kpi-value muted">Hard ceiling: $1.00</div>
+              <p className="muted" style={{ margin: '6px 0 0', fontSize: '12px' }}>
+                Atomic durable ledger enforces a shared $1.00 limit across models, adapters, retries, restarts, and concurrent calls. Unknown rates are disabled.
+              </p>
+            </>
+          )}
+        </div>
+
+        <div className="status-box">
+          <div className="mini-kpi-label">LLM Adapter Report</div>
           <div className="mini-kpi-value mono">{integration.nebius.status}</div>
           <p style={{ margin: '6px 0 0', fontSize: '12px' }}>
+            Adapter: <strong className="mono">{integration.nebius.providerAdapter ?? nebiusProvider}</strong>
+            {integration.nebius.selectedModel && (
+              <>
+                {' '} | Model: <span className="mono">{integration.nebius.selectedModel}</span>
+              </>
+            )}
+            <br />
             {integration.nebius.message}
             <br />
             Accepted: <strong>{integration.nebius.findingsAccepted}</strong> | Quarantined: <strong>{integration.nebius.findingsQuarantined}</strong> | Retries: <strong>{integration.nebius.retriesUsed}</strong>

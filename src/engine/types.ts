@@ -105,7 +105,7 @@ export interface ClauseFinding {
   oldValueLabel: string;
   newValueLabel: string;
   summary: string;
-  source: 'deterministic' | 'nebius_token_factory';
+  source: 'deterministic' | 'nebius_token_factory' | 'nebius_ai_cloud';
   linkedLineIds: string[];
   externalStandardCodes: string[];
   chain: ClauseChangeStep[];
@@ -185,6 +185,8 @@ export interface RecostLineResult {
   revisedMarginCents: number;
   baselineMarginBps: number;
   revisedMarginBps: number;
+  baselineMarginStatus?: 'defined' | 'unpriced_loss' | 'zero_value';
+  revisedMarginStatus?: 'defined' | 'unpriced_loss' | 'zero_value';
   marginDriftBps: number;
   affected: boolean;
   needsReview: boolean;
@@ -286,11 +288,23 @@ export interface TraceSummary {
   latencyMs: number;
 }
 
+export type NebiusProviderAdapter = 'token_factory' | 'ai_cloud';
+
 export interface IntegrationReport {
-  engineMode: 'deterministic-local' | 'server-deterministic' | 'server-nebius-tavily';
+  engineMode:
+    | 'deterministic-local'
+    | 'server-deterministic'
+    | 'server-nebius-token-factory'
+    | 'server-nebius-ai-cloud'
+    | 'server-tavily'
+    | 'server-nebius-tavily';
+  nebiusProvider?: NebiusProviderAdapter;
+  selectedModel?: string | null;
   nebius: {
     requested: boolean;
     status: 'not_requested' | 'skipped_missing_key' | 'blocked_budget' | 'ok' | 'partial_review' | 'error';
+    providerAdapter?: NebiusProviderAdapter;
+    selectedModel?: string | null;
     fastModel: string | null;
     reasoningModel: string | null;
     findingsAccepted: number;
@@ -330,6 +344,7 @@ export interface ExternalAiFindingInput {
   confidence: number;
   suggestedLineIds: string[];
   modelTier?: 'fast' | 'reasoning';
+  providerAdapter?: NebiusProviderAdapter;
 }
 
 export interface TraceRequest {
@@ -347,6 +362,8 @@ export interface TraceRequest {
   lineAdjustments?: Record<string, BoqLineAdjustment>;
   lookupStandards?: boolean;
   useNebius?: boolean;
+  nebiusProvider?: NebiusProviderAdapter;
+  selectedModel?: string;
   externalAiFindings?: ExternalAiFindingInput[];
   externalStandards?: ExternalStandardEvidence[];
   useOfflineSampleFixtures?: boolean;

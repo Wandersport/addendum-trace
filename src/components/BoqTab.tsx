@@ -1,7 +1,9 @@
 import { useState } from 'react';
 import {
+  bidForTargetMarginCents,
   formatBps,
   formatCents,
+  formatMarginLabel,
   formatMultiplierLabel,
   formatQtyMilli,
   parseDecimalToCents,
@@ -325,6 +327,11 @@ export function BoqTab({
     null;
 
   const sliderValue = targetMarginBps ?? summary.targetMarginBps;
+  const aggregateTargetBidCents = scheduleInvalid
+    ? summary.targetMarginBidExTaxCents
+    : bidForTargetMarginCents(summary.revisedCostCents, summary.targetMarginBps);
+  const targetBidRoundingDiffCents =
+    summary.targetMarginBidExTaxCents - aggregateTargetBidCents;
 
   return (
     <div>
@@ -409,6 +416,13 @@ export function BoqTab({
               {scheduleInvalid ? 'Unavailable' : formatCents(summary.revisedBidIncTaxCents, currency)}
             </div>
           </div>
+          {!scheduleInvalid && targetBidRoundingDiffCents !== 0 && (
+            <div className="muted" style={{ gridColumn: '1 / -1', fontSize: '11.5px' }}>
+              Rounding note: sum of per-line rounded target bids ({formatCents(summary.targetMarginBidExTaxCents, currency)}) differs by{' '}
+              {formatCents(Math.abs(targetBidRoundingDiffCents), currency)} from aggregate formula{' '}
+              {formatCents(aggregateTargetBidCents, currency)}.
+            </div>
+          )}
         </div>
       </section>
 
@@ -512,6 +526,11 @@ export function BoqTab({
                     .filter(Boolean)
                     .join(' ');
                   const hasAdj = Boolean(lineAdjustments[line.lineId]);
+                  const revMarginLabel = formatMarginLabel(
+                    line.revisedMarginBps,
+                    line.revisedBidExTaxCents,
+                    line.revisedCostCents,
+                  );
 
                   return (
                     <tr
@@ -576,9 +595,15 @@ export function BoqTab({
                         </strong>
                       </td>
                       <td
-                        className={`num ${line.calculationOverflow ? 'tone-neg' : line.revisedMarginBps < 0 ? 'tone-neg' : line.marginDriftBps < 0 ? 'tone-warn' : ''}`}
+                        className={`num ${
+                          line.calculationOverflow || revMarginLabel.isLoss
+                            ? 'tone-neg'
+                            : line.marginDriftBps < 0
+                              ? 'tone-warn'
+                              : ''
+                        }`}
                       >
-                        {line.calculationOverflow ? 'Overflow' : formatBps(line.revisedMarginBps)}
+                        {line.calculationOverflow ? 'Overflow' : revMarginLabel.text}
                       </td>
                       <td className="num">
                         {line.calculationOverflow

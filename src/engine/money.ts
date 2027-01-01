@@ -435,6 +435,40 @@ export function formatQtyMilli(qtyMilli: number): string {
   return `${sign}${groupDigits(String(whole))}.${trimmed}`;
 }
 
+export type MarginDisplayStatus = 'defined' | 'unpriced_loss' | 'zero_value';
+
+export function computeMarginStatus(
+  bidExTaxCents: number | bigint,
+  costCents: number | bigint,
+): MarginDisplayStatus {
+  const bid = typeof bidExTaxCents === 'bigint' ? bidExTaxCents : BigInt(Math.trunc(bidExTaxCents));
+  const cost = typeof costCents === 'bigint' ? costCents : BigInt(Math.trunc(costCents));
+  if (bid <= 0n) {
+    return cost > 0n ? 'unpriced_loss' : 'zero_value';
+  }
+  return 'defined';
+}
+
+export function formatMarginLabel(
+  marginBps: number,
+  bidExTaxCents: number,
+  costCents: number,
+  showPlus = false,
+): { text: string; status: MarginDisplayStatus; isLoss: boolean } {
+  const status = computeMarginStatus(bidExTaxCents, costCents);
+  if (status === 'unpriced_loss') {
+    return { text: 'Loss (N/A)', status, isLoss: true };
+  }
+  if (status === 'zero_value') {
+    return { text: 'N/A', status, isLoss: false };
+  }
+  return {
+    text: formatBps(marginBps, showPlus),
+    status,
+    isLoss: marginBps < 0,
+  };
+}
+
 export function formatBps(bps: number, showPlus = false): string {
   const isNeg = bps < 0;
   const abs = Math.abs(Math.round(bps));

@@ -5,6 +5,7 @@ import {
   assertSafeBigInt,
   bidForTargetMarginCentsBigInt,
   computeMarginBpsBigInt,
+  computeMarginStatus,
   formatCents,
   formatMultiplierLabel,
   formatQtyMilli,
@@ -849,11 +850,18 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
     findings.push(draftFinding);
   }
 
-  // Merge optional external AI findings (from Nebius Token Factory).
+  // Merge optional external AI findings (from Nebius Token Factory or Nebius AI Cloud).
   // Strictly re-verify every citation span and NEVER allow model-supplied pricing.
   if (request.externalAiFindings && request.externalAiFindings.length > 0) {
     for (let i = 0; i < request.externalAiFindings.length; i += 1) {
       const ext: ExternalAiFindingInput = request.externalAiFindings[i]!;
+      const findingAdapter =
+        ext.providerAdapter ??
+        (options?.integration?.nebiusProvider === 'ai_cloud' ? 'ai_cloud' : 'token_factory');
+      const findingSource: ClauseFinding['source'] =
+        findingAdapter === 'ai_cloud' ? 'nebius_ai_cloud' : 'nebius_token_factory';
+      const adapterShortName = findingAdapter === 'ai_cloud' ? 'AI Cloud' : 'Token Factory';
+      const adapterFullName = findingAdapter === 'ai_cloud' ? 'Nebius AI Cloud' : 'Nebius Token Factory';
       const doc = docById.get(ext.documentId);
       const existing = findings.find((f) => f.clauseId === ext.clauseId);
       const oldSpan = locateVerifiedQuoteSpan(
@@ -891,14 +899,14 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
 
       if (existing) {
         if (!spanValid) {
-          existing.reviewReasons.push('Token Factory suggested citation failed exact span validation and was quarantined.');
+          existing.reviewReasons.push(`${adapterShortName} suggested citation failed exact span validation and was quarantined.`);
           if (!request.reviewDecisions?.[existing.findingId]) {
             existing.status = 'needs_review';
           }
         } else {
           existing.linkedLineIds = [...new Set([...existing.linkedLineIds, ...ext.suggestedLineIds.filter((id) => boqLines.some((b) => b.lineId === id))])];
-          if (ext.summary && !existing.reviewReasons.some((r) => r.includes('Token Factory note'))) {
-            existing.reviewReasons.push(`Token Factory note (${ext.modelTier ?? 'fast'} tier, span verified): ${ext.summary}`);
+          if (ext.summary && !existing.reviewReasons.some((r) => r.includes(`${adapterShortName} note`))) {
+            existing.reviewReasons.push(`${adapterShortName} note (${ext.modelTier ?? 'fast'} tier, span verified): ${ext.summary}`);
           }
         }
         continue;
@@ -909,8 +917,8 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       const validLineIds = ext.suggestedLineIds.filter((id) => boqLines.some((b) => b.lineId === id));
       const reasons: string[] = [
         spanValid
-          ? 'Additional candidate extracted by Nebius Token Factory with verified span; confirm cost impact manually.'
-          : 'Token Factory citation failed exact Unicode span validation; quarantined for human review.',
+          ? `Additional candidate extracted by ${adapterFullName} with verified span; confirm cost impact manually.`
+          : `${adapterShortName} citation failed exact Unicode span validation; quarantined for human review.`,
       ];
 
       const aiFinding: ClauseFinding = {
@@ -932,7 +940,7 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
         oldValueLabel: ext.oldQuote.slice(0, 48) || 'Not matched',
         newValueLabel: ext.newQuote.slice(0, 48) || 'Not matched',
         summary: ext.summary,
-        source: 'nebius_token_factory',
+        source: findingSource,
         linkedLineIds: validLineIds,
         externalStandardCodes: extractStandards(ext.newQuote),
         chain: [],
@@ -957,30 +965,43 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
     }
   }
 
-  // Validate every emitted citation span deterministically.
+  // Validate every unique emitted citation span deterministically (including priorEffectiveSpan).
   let totalSpans = 0;
   let validSpans = 0;
   const invalidDetails: string[] = [];
+  const checkedSpanCache = new Map<string, boolean>();
 
   const checkSpan = (span: ClauseFinding['oldSpan'], label: string, allowEmpty = false) => {
+    const key = `${span.documentId}|${span.start}|${span.end}|${span.sha256}|${allowEmpty ? '1' : '0'}|${span.quote}`;
+    const existingResult = checkedSpanCache.get(key);
+    if (existingResult !== undefined) {
+      span.verified = existingResult;
+      return;
+    }
+
     totalSpans += 1;
     const doc = docById.get(span.documentId);
     if (!doc) {
+      span.verified = false;
+      checkedSpanCache.set(key, false);
       invalidDetails.push(`${label}: unknown document "${span.documentId}"`);
       return;
     }
     if (allowEmpty && span.quote === '' && span.start === 0 && span.end === 0) {
       span.verified = true;
+      checkedSpanCache.set(key, true);
       validSpans += 1;
       return;
     }
     if (span.quote === '') {
       span.verified = false;
+      checkedSpanCache.set(key, false);
       invalidDetails.push(`${label}: empty citation quote in ${span.documentId}`);
       return;
     }
     const ok = verifyUnicodeSpan(doc.input.text, span.start, span.end, span.quote);
     span.verified = ok;
+    checkedSpanCache.set(key, ok);
     if (ok) {
       validSpans += 1;
     } else {
@@ -991,6 +1012,9 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
   for (const finding of findings) {
     checkSpan(finding.oldSpan, `${finding.findingId}.oldSpan`, true);
     checkSpan(finding.newSpan, `${finding.findingId}.newSpan`, false);
+    if (finding.priorEffectiveSpan) {
+      checkSpan(finding.priorEffectiveSpan, `${finding.findingId}.priorEffectiveSpan`, false);
+    }
     for (const step of finding.chain) {
       checkSpan(step.oldSpan, `${step.stepId}.oldSpan`, true);
       checkSpan(step.newSpan, `${step.stepId}.newSpan`, false);
@@ -1348,6 +1372,8 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
     let revisedMarginCents = 0;
     let baselineMarginBps = 0;
     let revisedMarginBps = 0;
+    let baselineMarginStatus: RecostLineResult['baselineMarginStatus'] = 'zero_value';
+    let revisedMarginStatus: RecostLineResult['revisedMarginStatus'] = 'zero_value';
     let marginDriftBps = 0;
     let targetMarginBidExTaxCents = 0;
     let targetMarginProfitCents = 0;
@@ -1373,6 +1399,8 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       const revMarginBig = revBidBig - revCostBig;
       const baseMarginBpsBig = computeMarginBpsBigInt(baseBidBig, baseCostBig);
       const revMarginBpsBig = computeMarginBpsBigInt(revBidBig, revCostBig);
+      baselineMarginStatus = computeMarginStatus(baseBidBig, baseCostBig);
+      revisedMarginStatus = computeMarginStatus(revBidBig, revCostBig);
       const marginDriftBpsBig = revMarginBpsBig - baseMarginBpsBig;
 
       const targetBidBig = bidForTargetMarginCentsBigInt(revCostBig, defaultTargetMarginBps);
@@ -1450,6 +1478,8 @@ export function traceTender(request: TraceRequest, options?: TraceOptions): Trac
       revisedMarginCents,
       baselineMarginBps,
       revisedMarginBps,
+      baselineMarginStatus,
+      revisedMarginStatus,
       marginDriftBps,
       affected,
       needsReview,

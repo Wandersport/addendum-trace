@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  base: '/ws100-tools/addendum-trace/',
+  base: './',
   esbuild: {
     jsx: 'automatic',
   },
